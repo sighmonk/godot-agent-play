@@ -64,6 +64,15 @@ import { initAdapter, ScaffoldError } from "../src/scaffold.js";
 import { buildTools, validateManifest } from "../src/server.js";
 import { buildVerifyGodotArgs, resolveReplayFile, VerifyReplayError } from "../src/verify.js";
 import {
+  diffReplayTexts,
+  formatHumanReport,
+  formatJUnitReport,
+  runScenarios,
+  runTestCommand,
+  selectScenarios,
+  TestRunnerError,
+} from "../src/test-runner.js";
+import {
   buildReleaseNotes,
   checkRelease,
   createZip,
@@ -1838,6 +1847,831 @@ test("release notes and CLI commands drive the release flow", () => {
     out: "dist",
     artifact: "",
   });
+});
+
+test("cli parses the test command options and defaults", () => {
+  const cwd = tempDir("gap-test-cli-");
+  const parsed = parseCliArgs(
+    [
+      "test",
+      "--project",
+      "game",
+      "--adapter",
+      "res://AgentPlay/GameAdapter.gd",
+      "--runtime",
+      "res://addons/agent_play/agent_play_bridge_main.gd",
+      "--godot",
+      "/opt/godot",
+      "--godot-arg=--fixed-fps",
+      "--godot-arg",
+      "60",
+      "--scenarios",
+      "first-kill, idle-2s",
+      "--golden",
+      "goldens",
+      "--replays-dir",
+      "replays",
+      "--junit",
+      "reports/junit.xml",
+      "--update-golden",
+      "--json",
+      "--repeat",
+      "3",
+    ],
+    { cwd, env: {} },
+  );
+  assert.equal(parsed.command, "test");
+  assert.equal(parsed.projectDir, join(cwd, "game"));
+  assert.equal(parsed.adapterPath, "res://AgentPlay/GameAdapter.gd");
+  assert.equal(parsed.runtimePath, "res://addons/agent_play/agent_play_bridge_main.gd");
+  assert.equal(parsed.bridgeScene, "");
+  assert.equal(parsed.godotPath, "/opt/godot");
+  assert.deepEqual(parsed.godotArgs, ["--fixed-fps", "60"]);
+  assert.deepEqual(parsed.scenarios, ["first-kill", "idle-2s"]);
+  assert.equal(parsed.goldenDir, join(cwd, "goldens"));
+  assert.equal(parsed.replaysDir, join(cwd, "replays"));
+  assert.equal(parsed.junitPath, join(cwd, "reports", "junit.xml"));
+  assert.equal(parsed.updateGolden, true);
+  assert.equal(parsed.json, true);
+  assert.equal(parsed.repeat, 3);
+
+  const defaults = parseCliArgs(["test", "--project", "game"], {
+    cwd,
+    env: {
+      AGENT_PLAY_ADAPTER: "res://AgentPlay/EnvAdapter.gd",
+      AGENT_PLAY_REPLAYS_DIR: "env-replays",
+      GODOT_BIN: "env-godot",
+    },
+  });
+  assert.equal(defaults.command, "test");
+  assert.equal(defaults.projectDir, join(cwd, "game"));
+  assert.equal(defaults.godotPath, "env-godot");
+  assert.equal(defaults.adapterPath, "res://AgentPlay/EnvAdapter.gd");
+  assert.equal(defaults.runtimePath, "");
+  assert.equal(defaults.bridgeScene, "");
+  assert.equal(defaults.scenarios, "all");
+  assert.equal(defaults.goldenDir, join(cwd, "game", ".agent-play", "golden"));
+  assert.equal(defaults.replaysDir, join(cwd, "env-replays"));
+  assert.equal(defaults.updateGolden, false);
+  assert.equal(defaults.json, false);
+  assert.equal(defaults.junitPath, "");
+  assert.equal(defaults.repeat, 1);
+  assert.deepEqual(defaults.godotArgs, []);
+
+  const allByDefault = parseCliArgs(["test", "--scenarios", "ALL"], {
+    cwd,
+    env: { AGENT_PLAY_ADAPTER: "res://AgentPlay/GameAdapter.gd" },
+  });
+  assert.equal(allByDefault.scenarios, "all");
+  assert.equal(allByDefault.goldenDir, join(cwd, ".agent-play", "golden"));
+  assert.equal(allByDefault.replaysDir, join(cwd, ".agent-play", "replays"));
+  assert.deepEqual(parseCliArgs(["test", "--help"], { cwd, env: {} }), { command: "help" });
+});
+
+test("cli rejects invalid test invocations", () => {
+  const cwd = tempDir("gap-test-cli-errors-");
+  const adapterEnv = { AGENT_PLAY_ADAPTER: "res://AgentPlay/GameAdapter.gd" };
+  const invalid = (args, pattern, env = adapterEnv) => {
+    assert.throws(
+      () => parseCliArgs(["test", ...args], { cwd, env }),
+      (error) => error instanceof CliError && pattern.test(error.message),
+    );
+  };
+  invalid(["--project", "game"], /Provide --adapter/, {});
+  invalid(["--adapter", "res://A.gd", "--bridge-scene", "res://B.tscn"], /mutually exclusive/);
+  invalid(
+    [
+      "--adapter",
+      "res://A.gd",
+      "--runtime",
+      "res://addons/agent_play/agent_play_bridge_main.gd",
+      "--bridge-scene",
+      "res://B.tscn",
+    ],
+    /mutually exclusive|only valid with --adapter/,
+  );
+  invalid(["--runtime", "res://addons/agent_play/agent_play_bridge_main.gd"], /--runtime requires --adapter/, {});
+  invalid(["--adapter", "AgentPlay/GameAdapter.gd"], /--adapter must be a res:\/\/ path/);
+  invalid(["--bogus"], /Unknown test option: --bogus/);
+  invalid(["positional"], /Unexpected test argument: positional/);
+  for (const option of ["--project", "--golden", "--junit", "--scenarios", "--repeat", "--godot"]) {
+    invalid([option], /requires a value/);
+  }
+  invalid(["--golden", ""], /requires a value/);
+  for (const value of ["0", "101", "-1", "abc", "1.5"]) {
+    invalid(["--repeat", value], /Option --repeat must be an integer between 1 and 100/);
+  }
+  invalid(["--scenarios", ","], /empty scenario id/);
+  invalid(["--scenarios", "all,idle-2s"], /Use --scenarios all/);
+  invalid(["--scenarios", "idle-2s,idle-2s"], /Duplicate scenario id 'idle-2s'/);
+  invalid(["--godot-arg"], /--godot-arg requires a value/);
+  invalid(["--godot-arg="], /--godot-arg requires a value/);
+  const sceneMode = parseCliArgs(
+    ["test", "--project", "game", "--bridge-scene", "res://B.tscn"],
+    { cwd, env: {} },
+  );
+  assert.equal(sceneMode.bridgeScene, "res://B.tscn");
+  assert.equal(sceneMode.adapterPath, "");
+});
+
+test("selectScenarios chooses all or listed scenarios and validates ids", () => {
+  const manifest = {
+    ...FIXTURE_MANIFEST,
+    scenarios: [
+      { ...FIXTURE_MANIFEST.scenarios[0], id: "idle-2s" },
+      {
+        id: "first-kill",
+        description: "Chase and defeat the first enemy.",
+        seed: 7,
+        policy: "chase_attack",
+        condition: "kills >= 1",
+        timeoutMs: 5000,
+        options: { stopDistance: 0.5 },
+      },
+    ],
+  };
+  assert.deepEqual(
+    selectScenarios(manifest, "all").map((scenario) => scenario.id),
+    ["idle-2s", "first-kill"],
+  );
+  const selected = selectScenarios(manifest, ["first-kill", "idle-2s"]);
+  assert.deepEqual(
+    selected.map((scenario) => scenario.id),
+    ["first-kill", "idle-2s"],
+  );
+  assert.deepEqual(selected[0].options, { stopDistance: 0.5 });
+  assert.equal(selected[1].options, null);
+  assert.equal(selected[0].description, "Chase and defeat the first enemy.");
+  assert.throws(
+    () => selectScenarios(manifest, ["nope"]),
+    (error) =>
+      error instanceof TestRunnerError &&
+      /Unknown scenario 'nope'\. Available scenarios: idle-2s, first-kill\./.test(error.message),
+  );
+  assert.throws(() => selectScenarios(manifest, ["idle-2s", "idle-2s"]), /selected more than once/);
+  assert.throws(() => selectScenarios(manifest, []), /Select at least one scenario/);
+  assert.throws(
+    () => selectScenarios({ ...manifest, scenarios: [] }, "all"),
+    /declares no scenarios/,
+  );
+  assert.throws(
+    () => selectScenarios({ ...manifest, scenarios: "nope" }, "all"),
+    /no scenarios array/,
+  );
+  assert.throws(
+    () =>
+      selectScenarios(
+        { ...manifest, scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], id: "bad id" }] },
+        "all",
+      ),
+    /cannot be used as a replay file name/,
+  );
+  assert.throws(
+    () =>
+      selectScenarios(
+        { ...manifest, scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], timeoutMs: 50 }] },
+        "all",
+      ),
+    /timeoutMs must be between 100 and 60000/,
+  );
+  const withUnselectable = {
+    ...manifest,
+    scenarios: [...manifest.scenarios, { ...FIXTURE_MANIFEST.scenarios[0], id: "bad/id" }],
+  };
+  assert.deepEqual(
+    selectScenarios(withUnselectable, ["idle-2s"]).map((scenario) => scenario.id),
+    ["idle-2s"],
+  );
+});
+
+test("diffReplayTexts reports the first differing observation or input", () => {
+  const base = {
+    schemaVersion: 2,
+    metadata: {
+      adapter: "fixture",
+      protocolVersion: 1,
+      observationSchemaVersion: 1,
+      manifestHash: "a".repeat(64),
+      godotVersion: "4.8.stable",
+    },
+    seed: 1,
+    ticks: 1,
+    inputs: [{ moveX: 0 }],
+    observations: [{ tick: 0 }, { tick: 1 }],
+  };
+  const expected = JSON.stringify(base);
+  const observationChanged = JSON.stringify({
+    ...base,
+    observations: [{ tick: 0 }, { tick: 2 }],
+  });
+  assert.deepEqual(diffReplayTexts(expected, observationChanged), {
+    tick: 1,
+    expected: JSON.stringify({ tick: 1 }),
+    actual: JSON.stringify({ tick: 2 }),
+  });
+  const inputChanged = JSON.stringify({ ...base, inputs: [{ moveX: 1 }] });
+  assert.deepEqual(diffReplayTexts(expected, inputChanged), {
+    tick: 1,
+    expected: JSON.stringify({ moveX: 0 }),
+    actual: JSON.stringify({ moveX: 1 }),
+  });
+  assert.equal(diffReplayTexts(expected, expected), null);
+  assert.equal(diffReplayTexts(expected, `${expected}\n`), null);
+  assert.equal(diffReplayTexts(expected, "not json"), null);
+});
+
+function fakeReplay(seed, ticks, marker = "ok", godotVersion = "4.8.stable") {
+  return JSON.stringify({
+    schemaVersion: 2,
+    metadata: {
+      adapter: "fixture",
+      protocolVersion: 1,
+      observationSchemaVersion: 1,
+      manifestHash: "a".repeat(64),
+      godotVersion,
+    },
+    seed,
+    ticks,
+    inputs: Array.from({ length: ticks }, () => ({ moveX: 0 })),
+    observations: Array.from({ length: ticks + 1 }, (_, tick) => ({ tick, marker })),
+  });
+}
+
+function scenarioManifest(scenarioId = "idle-2s") {
+  return {
+    ...FIXTURE_MANIFEST,
+    scenarios: [
+      {
+        id: scenarioId,
+        description: "Run scenario.",
+        seed: 24301,
+        policy: "idle",
+        condition: 'time >= 2 or state != "Running"',
+        timeoutMs: 5000,
+        options: { stopDistance: 0.5 },
+      },
+    ],
+  };
+}
+
+function fakeBridge({ manifest, runUntil, replay, verify }) {
+  const calls = [];
+  const counters = { reset: 0, run: 0, replay: 0, verify: 0 };
+  return {
+    calls,
+    async request(command, params = {}) {
+      calls.push({ command, params });
+      if (command === "manifest") {
+        if (manifest instanceof Error) {
+          throw manifest;
+        }
+        return { manifest };
+      }
+      if (command === "reset") {
+        counters.reset += 1;
+        return { seed: params.seed, tick: 0 };
+      }
+      if (command === "run_until") {
+        counters.run += 1;
+        return typeof runUntil === "function" ? runUntil(counters.run, params) : runUntil;
+      }
+      if (command === "replay") {
+        counters.replay += 1;
+        return { replay: typeof replay === "function" ? replay(counters.replay) : replay };
+      }
+      if (command === "replay_verify") {
+        counters.verify += 1;
+        if (verify instanceof Error) {
+          throw verify;
+        }
+        return typeof verify === "function" ? verify(counters.verify, params) : verify;
+      }
+      throw new Error(`Unexpected bridge command: ${command}`);
+    },
+    async close() {
+      calls.push({ command: "close" });
+    },
+  };
+}
+
+function fakeTestOptions(overrides = {}) {
+  const root = tempDir("gap-test-runner-");
+  return {
+    projectDir: root,
+    adapterPath: "res://AgentPlay/GameAdapter.gd",
+    replaysDir: join(root, "replays"),
+    goldenDir: join(root, "golden"),
+    scenarios: "all",
+    updateGolden: false,
+    repeat: 1,
+    now: () => 0,
+    ...overrides,
+  };
+}
+
+test("runScenarios matches a golden replay and saves the current replay", async () => {
+  const options = fakeTestOptions();
+  mkdirSync(options.goldenDir, { recursive: true });
+  const replay = fakeReplay(24301, 2);
+  // Golden recorded on another engine build: metadata.godotVersion is informational.
+  const goldenReplay = fakeReplay(24301, 2, "ok", "4.3.stable");
+  writeFileSync(join(options.goldenDir, "idle-2s.json"), `${goldenReplay}\n`);
+  const bridge = fakeBridge({
+    manifest: scenarioManifest(),
+    runUntil: { reached: true, outcome: "condition", ticksRun: 2, tick: 2 },
+    replay,
+    verify: { matches: true, firstDifference: null },
+  });
+  const report = await runScenarios({ ...options, bridge });
+  assert.equal(report.command, "test");
+  assert.equal(report.ok, true);
+  assert.equal(report.total, 1);
+  assert.equal(report.passed, 1);
+  assert.equal(report.failed, 0);
+  assert.equal(report.elapsedMs, 0);
+  assert.equal(report.goldenDir, options.goldenDir);
+  assert.equal(report.replaysDir, options.replaysDir);
+  assert.equal(report.updateGolden, false);
+  assert.equal(report.repeat, 1);
+  assert.equal(report.results.length, 1);
+  const result = report.results[0];
+  assert.equal(result.id, "idle-2s");
+  assert.equal(result.status, "passed");
+  assert.equal(result.reached, true);
+  assert.equal(result.outcome, "condition");
+  assert.equal(result.ticks, 2);
+  assert.equal(result.runs, 1);
+  assert.equal(result.stable, true);
+  assert.equal(result.replayPath, join(options.replaysDir, "idle-2s.json"));
+  assert.equal(result.goldenPath, join(options.goldenDir, "idle-2s.json"));
+  assert.equal(result.golden, "match");
+  assert.equal(result.matches, true);
+  assert.equal(result.updated, false);
+  assert.equal(result.firstDifference, null);
+  assert.equal(result.error, null);
+  assert.equal(readFileSync(result.replayPath, "utf8"), replay);
+  assert.notEqual(`${readFileSync(result.replayPath, "utf8")}\n`, `${goldenReplay}\n`);
+
+  const commands = bridge.calls.map((call) => call.command);
+  assert.deepEqual(commands, [
+    "manifest",
+    "reset",
+    "run_until",
+    "replay",
+    "replay_verify",
+    "close",
+  ]);
+  const runUntilCall = bridge.calls.find((call) => call.command === "run_until");
+  assert.deepEqual(runUntilCall.params, {
+    condition: 'time >= 2 or state != "Running"',
+    policy: "idle",
+    timeoutMs: 5000,
+    options: { stopDistance: 0.5 },
+  });
+});
+
+test("runScenarios reports missing, tampered and drifted goldens", async () => {
+  const missingOptions = fakeTestOptions();
+  const replay = fakeReplay(24301, 2);
+  const missingBridge = fakeBridge({
+    manifest: scenarioManifest(),
+    runUntil: { reached: true, outcome: "condition", ticksRun: 2, tick: 2 },
+    replay,
+    verify: { matches: true, firstDifference: null },
+  });
+  const missingReport = await runScenarios({ ...missingOptions, bridge: missingBridge });
+  assert.equal(missingReport.ok, false);
+  assert.equal(missingReport.failed, 1);
+  const missingResult = missingReport.results[0];
+  assert.equal(missingResult.status, "failed");
+  assert.equal(missingResult.golden, "missing");
+  assert.equal(missingResult.matches, false);
+  assert.equal(missingResult.updated, false);
+  assert.equal(missingResult.firstDifference, null);
+  assert.match(missingResult.error, /Golden replay not found:/);
+  assert.match(missingResult.error, /--update-golden/);
+  assert.ok(!missingBridge.calls.some((call) => call.command === "replay_verify"));
+
+  const tamperedOptions = fakeTestOptions();
+  mkdirSync(tamperedOptions.goldenDir, { recursive: true });
+  writeFileSync(join(tamperedOptions.goldenDir, "idle-2s.json"), `${replay}\n`);
+  const tamperedBridge = fakeBridge({
+    manifest: scenarioManifest(),
+    runUntil: { reached: true, outcome: "condition", ticksRun: 2, tick: 2 },
+    replay,
+    verify: {
+      matches: false,
+      firstDifference: { tick: 1, expected: '{"tick":1}', actual: '{"tick":9}' },
+    },
+  });
+  const tamperedReport = await runScenarios({ ...tamperedOptions, bridge: tamperedBridge });
+  assert.equal(tamperedReport.ok, false);
+  const tamperedResult = tamperedReport.results[0];
+  assert.equal(tamperedResult.golden, "mismatch");
+  assert.equal(tamperedResult.matches, false);
+  assert.deepEqual(tamperedResult.firstDifference, {
+    tick: 1,
+    expected: '{"tick":1}',
+    actual: '{"tick":9}',
+  });
+  assert.equal(tamperedResult.error, "Golden replay mismatch at tick 1.");
+
+  const driftOptions = fakeTestOptions();
+  mkdirSync(driftOptions.goldenDir, { recursive: true });
+  const driftedReplay = fakeReplay(24301, 2, "changed");
+  writeFileSync(join(driftOptions.goldenDir, "idle-2s.json"), `${replay}\n`);
+  const driftBridge = fakeBridge({
+    manifest: scenarioManifest(),
+    runUntil: { reached: true, outcome: "condition", ticksRun: 2, tick: 2 },
+    replay: driftedReplay,
+    verify: { matches: true, firstDifference: null },
+  });
+  const driftReport = await runScenarios({ ...driftOptions, bridge: driftBridge });
+  assert.equal(driftReport.ok, false);
+  const driftResult = driftReport.results[0];
+  assert.equal(driftResult.golden, "mismatch");
+  assert.equal(driftResult.matches, false);
+  assert.equal(driftResult.firstDifference.tick, 0);
+  assert.match(driftResult.error, /current replay differs from golden/);
+
+  const incompatibleOptions = fakeTestOptions();
+  mkdirSync(incompatibleOptions.goldenDir, { recursive: true });
+  writeFileSync(join(incompatibleOptions.goldenDir, "idle-2s.json"), `${replay}\n`);
+  const incompatibleBridge = fakeBridge({
+    manifest: scenarioManifest(),
+    runUntil: { reached: true, outcome: "condition", ticksRun: 2, tick: 2 },
+    replay,
+    verify: new Error("Incompatible replay: Replay manifestHash 'x' does not match."),
+  });
+  const incompatibleReport = await runScenarios({
+    ...incompatibleOptions,
+    bridge: incompatibleBridge,
+  });
+  assert.equal(incompatibleReport.ok, false);
+  const incompatibleResult = incompatibleReport.results[0];
+  assert.equal(incompatibleResult.golden, "invalid");
+  assert.equal(incompatibleResult.matches, false);
+  assert.match(incompatibleResult.error, /Golden replay verification failed: Incompatible replay/);
+});
+
+test("runScenarios updates goldens only for reached stable runs", async () => {
+  const updateOptions = fakeTestOptions({ updateGolden: true });
+  const replay = fakeReplay(24301, 2);
+  const updateBridge = fakeBridge({
+    manifest: scenarioManifest(),
+    runUntil: { reached: true, outcome: "condition", ticksRun: 2, tick: 2 },
+    replay,
+    verify: { matches: true, firstDifference: null },
+  });
+  const updateReport = await runScenarios({ ...updateOptions, bridge: updateBridge });
+  assert.equal(updateReport.ok, true);
+  const updated = updateReport.results[0];
+  assert.equal(updated.status, "passed");
+  assert.equal(updated.golden, "updated");
+  assert.equal(updated.updated, true);
+  assert.equal(updated.matches, true);
+  assert.equal(readFileSync(join(updateOptions.goldenDir, "idle-2s.json"), "utf8"), replay);
+  assert.ok(!updateBridge.calls.some((call) => call.command === "replay_verify"));
+
+  const unreachedOptions = fakeTestOptions({ updateGolden: true });
+  const unreachedBridge = fakeBridge({
+    manifest: scenarioManifest(),
+    runUntil: { reached: false, outcome: "timeout", ticksRun: 5, tick: 5 },
+    replay,
+    verify: { matches: true, firstDifference: null },
+  });
+  const unreachedReport = await runScenarios({ ...unreachedOptions, bridge: unreachedBridge });
+  assert.equal(unreachedReport.ok, false);
+  const unreached = unreachedReport.results[0];
+  assert.equal(unreached.status, "failed");
+  assert.equal(unreached.reached, false);
+  assert.equal(unreached.outcome, "timeout");
+  assert.equal(unreached.ticks, 5);
+  assert.equal(unreached.golden, "skipped");
+  assert.equal(unreached.updated, false);
+  assert.equal(unreached.matches, null);
+  assert.match(unreached.error, /Condition not reached within 5000 ms/);
+  assert.ok(!existsSync(join(unreachedOptions.goldenDir, "idle-2s.json")));
+});
+
+test("runScenarios supports repeat stability checks", async () => {
+  const stableOptions = fakeTestOptions({ repeat: 2 });
+  mkdirSync(stableOptions.goldenDir, { recursive: true });
+  const replay = fakeReplay(24301, 2);
+  writeFileSync(join(stableOptions.goldenDir, "idle-2s.json"), `${replay}\n`);
+  const stableBridge = fakeBridge({
+    manifest: scenarioManifest(),
+    runUntil: { reached: true, outcome: "condition", ticksRun: 2, tick: 2 },
+    replay,
+    verify: { matches: true, firstDifference: null },
+  });
+  const stableReport = await runScenarios({ ...stableOptions, bridge: stableBridge });
+  assert.equal(stableReport.ok, true);
+  assert.equal(stableReport.repeat, 2);
+  assert.equal(stableReport.results[0].runs, 2);
+  assert.equal(stableReport.results[0].stable, true);
+  assert.equal(
+    stableBridge.calls.filter((call) => call.command === "reset").length,
+    2,
+  );
+
+  const unstableOptions = fakeTestOptions({ repeat: 2, updateGolden: true });
+  const changedReplay = fakeReplay(24301, 2, "changed");
+  const unstableBridge = fakeBridge({
+    manifest: scenarioManifest(),
+    runUntil: { reached: true, outcome: "condition", ticksRun: 2, tick: 2 },
+    replay: (runCount) => (runCount === 1 ? replay : changedReplay),
+    verify: { matches: true, firstDifference: null },
+  });
+  const unstableReport = await runScenarios({ ...unstableOptions, bridge: unstableBridge });
+  assert.equal(unstableReport.ok, false);
+  const unstable = unstableReport.results[0];
+  assert.equal(unstable.status, "failed");
+  assert.equal(unstable.runs, 2);
+  assert.equal(unstable.stable, false);
+  assert.equal(unstable.golden, "skipped");
+  assert.equal(unstable.updated, false);
+  assert.equal(unstable.firstDifference.tick, 0);
+  assert.match(unstable.error, /Replay is not deterministic: run 2 differs from run 1 at tick 0\./);
+  assert.ok(!existsSync(join(unstableOptions.goldenDir, "idle-2s.json")));
+});
+
+test("runTestCommand reports JSON, JUnit and fatal errors with exit codes", async () => {
+  const options = fakeTestOptions();
+  const replay = fakeReplay(24301, 2);
+  const bridge = fakeBridge({
+    manifest: scenarioManifest(),
+    runUntil: { reached: true, outcome: "condition", ticksRun: 2, tick: 2 },
+    replay,
+    verify: { matches: true, firstDifference: null },
+  });
+  let out = "";
+  let err = "";
+  const jsonExit = await runTestCommand(
+    { ...options, json: true, junitPath: "" },
+    {
+      bridge,
+      now: () => 0,
+      stdout: { write: (text) => { out += text; } },
+      stderr: { write: (text) => { err += text; } },
+    },
+  );
+  assert.equal(jsonExit, 1);
+  assert.equal(err, "");
+  const parsed = JSON.parse(out);
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.results[0].golden, "missing");
+
+  const passOptions = fakeTestOptions();
+  mkdirSync(passOptions.goldenDir, { recursive: true });
+  writeFileSync(join(passOptions.goldenDir, "idle-2s.json"), `${replay}\n`);
+  const junitPath = join(passOptions.projectDir, "reports", "junit.xml");
+  const passBridge = fakeBridge({
+    manifest: scenarioManifest(),
+    runUntil: { reached: true, outcome: "condition", ticksRun: 2, tick: 2 },
+    replay,
+    verify: { matches: true, firstDifference: null },
+  });
+  out = "";
+  err = "";
+  const passExit = await runTestCommand(
+    { ...passOptions, json: false, junitPath },
+    {
+      bridge: passBridge,
+      now: () => 0,
+      stdout: { write: (text) => { out += text; } },
+      stderr: { write: (text) => { err += text; } },
+    },
+  );
+  assert.equal(passExit, 0);
+  assert.equal(err, "");
+  assert.equal(
+    out,
+    "PASS idle-2s: condition reached in 2 ticks, golden match (0 ms)\n" +
+      "Summary: 1 passed, 0 failed (1 total, 0 ms)\n",
+  );
+  const junit = readFileSync(junitPath, "utf8");
+  assert.match(junit, /tests="1" failures="0"/);
+  assert.match(junit, /name="idle-2s" time="0\.000"/);
+
+  const failedBridge = fakeBridge({
+    manifest: scenarioManifest(),
+    runUntil: { reached: true, outcome: "condition", ticksRun: 2, tick: 2 },
+    replay,
+    verify: { matches: true, firstDifference: null },
+  });
+  out = "";
+  err = "";
+  const failExit = await runTestCommand(
+    { ...passOptions, goldenDir: join(passOptions.projectDir, "empty-golden"), json: true, junitPath },
+    {
+      bridge: failedBridge,
+      now: () => 0,
+      stdout: { write: (text) => { out += text; } },
+      stderr: { write: (text) => { err += text; } },
+    },
+  );
+  assert.equal(failExit, 1);
+  assert.equal(err, "");
+  assert.equal(JSON.parse(out).results[0].golden, "missing");
+  assert.match(readFileSync(junitPath, "utf8"), /failures="1"/);
+
+  out = "";
+  err = "";
+  const fatalExit = await runTestCommand(
+    { ...options, json: true, junitPath: join(options.projectDir, "fatal-junit.xml") },
+    {
+      bridge: fakeBridge({
+        manifest: new Error("manifest failure"),
+        runUntil: { reached: true, outcome: "condition", ticksRun: 2 },
+        replay,
+        verify: { matches: true, firstDifference: null },
+      }),
+      now: () => 0,
+      stdout: { write: (text) => { out += text; } },
+      stderr: { write: (text) => { err += text; } },
+    },
+  );
+  assert.equal(fatalExit, 1);
+  assert.match(err, /Could not load the adapter manifest: manifest failure/);
+  const fatalJson = JSON.parse(out);
+  assert.equal(fatalJson.ok, false);
+  assert.match(fatalJson.error, /Could not load the adapter manifest/);
+  assert.match(readFileSync(join(options.projectDir, "fatal-junit.xml"), "utf8"), /failures="1"/);
+
+  out = "";
+  err = "";
+  const unknownExit = await runTestCommand(
+    { ...passOptions, scenarios: ["nope"], json: true, junitPath: "" },
+    {
+      bridge: fakeBridge({
+        manifest: scenarioManifest(),
+        runUntil: { reached: true, outcome: "condition", ticksRun: 2, tick: 2 },
+        replay,
+        verify: { matches: true, firstDifference: null },
+      }),
+      now: () => 0,
+      stdout: { write: (text) => { out += text; } },
+      stderr: { write: (text) => { err += text; } },
+    },
+  );
+  assert.equal(unknownExit, 1);
+  assert.match(err, /Unknown scenario 'nope'/);
+  assert.match(JSON.parse(out).error, /Unknown scenario 'nope'/);
+});
+
+test("formatters render human-readable and JUnit output", () => {
+  const report = {
+    command: "test",
+    ok: false,
+    total: 2,
+    passed: 1,
+    failed: 1,
+    elapsedMs: 1500,
+    goldenDir: "/tmp/golden",
+    replaysDir: "/tmp/replays",
+    updateGolden: false,
+    repeat: 1,
+    results: [
+      {
+        id: "idle-2s",
+        description: "Stand still.",
+        policy: "idle",
+        seed: 24301,
+        status: "passed",
+        reached: true,
+        outcome: "condition",
+        ticks: 120,
+        runs: 1,
+        stable: true,
+        replayPath: "/tmp/replays/idle-2s.json",
+        goldenPath: "/tmp/golden/idle-2s.json",
+        golden: "match",
+        matches: true,
+        updated: false,
+        firstDifference: null,
+        elapsedMs: 500,
+        error: null,
+      },
+      {
+        id: "first-kill",
+        description: "Kill an enemy.",
+        policy: "chase_attack",
+        seed: 24301,
+        status: "failed",
+        reached: true,
+        outcome: "condition",
+        ticks: 43,
+        runs: 1,
+        stable: true,
+        replayPath: "/tmp/replays/first-kill.json",
+        goldenPath: "/tmp/golden/first-kill.json",
+        golden: "mismatch",
+        matches: false,
+        updated: false,
+        firstDifference: { tick: 2, expected: '{"tick":2}', actual: '{"tick":3}' },
+        elapsedMs: 1000,
+        error: "Golden replay mismatch at tick 2.",
+      },
+    ],
+  };
+  assert.equal(
+    formatHumanReport(report),
+    [
+      "PASS idle-2s: condition reached in 120 ticks, golden match (500 ms)",
+      "FAIL first-kill: condition reached in 43 ticks, golden mismatch at tick 2 (1000 ms)",
+      "  replay: /tmp/replays/first-kill.json",
+      "  golden: /tmp/golden/first-kill.json",
+      '  expected: {"tick":2}',
+      '  actual:   {"tick":3}',
+      "  error: Golden replay mismatch at tick 2.",
+      "Summary: 1 passed, 1 failed (2 total, 1500 ms)",
+      "",
+    ].join("\n"),
+  );
+  assert.equal(
+    formatHumanReport({
+      ...report,
+      ok: false,
+      failed: 1,
+      passed: 0,
+      total: 1,
+      elapsedMs: 300,
+      results: [
+        {
+          ...report.results[1],
+          id: "slow",
+          reached: false,
+          outcome: "timeout",
+          ticks: 8,
+          golden: "skipped",
+          matches: null,
+          firstDifference: null,
+          elapsedMs: 300,
+          error: "Condition not reached (outcome timeout, 8 ticks).",
+        },
+      ],
+    }),
+    [
+      "FAIL slow: condition not reached (outcome timeout, 8 ticks), golden skipped (300 ms)",
+      "  replay: /tmp/replays/first-kill.json",
+      "  golden: /tmp/golden/first-kill.json",
+      "  error: Condition not reached (outcome timeout, 8 ticks).",
+      "Summary: 0 passed, 1 failed (1 total, 300 ms)",
+      "",
+    ].join("\n"),
+  );
+
+  assert.equal(
+    formatJUnitReport(report),
+    [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<testsuite name="godot-agent-play" tests="2" failures="1" errors="0" skipped="0" time="1.500">',
+      '  <testcase classname="godot-agent-play" name="idle-2s" time="0.500"/>',
+      '  <testcase classname="godot-agent-play" name="first-kill" time="1.000">',
+      '    <failure message="Golden replay mismatch at tick 2.">status=failed',
+      "reached=true outcome=condition ticks=43",
+      "replay=/tmp/replays/first-kill.json",
+      "golden=/tmp/golden/first-kill.json (mismatch)",
+      "firstDifference.tick=2",
+      "expected={&quot;tick&quot;:2}",
+      "actual={&quot;tick&quot;:3}",
+      "error=Golden replay mismatch at tick 2.</failure>",
+      "  </testcase>",
+      "</testsuite>",
+      "",
+    ].join("\n"),
+  );
+
+  const escaped = formatJUnitReport({
+    command: "test",
+    ok: false,
+    total: 1,
+    passed: 0,
+    failed: 1,
+    elapsedMs: 0,
+    results: [
+      {
+        id: "a&b",
+        status: "failed",
+        reached: false,
+        outcome: "timeout",
+        ticks: 0,
+        runs: 1,
+        stable: true,
+        replayPath: "",
+        goldenPath: "",
+        golden: "skipped",
+        matches: null,
+        updated: false,
+        firstDifference: null,
+        elapsedMs: 0,
+        error: 'bad <tag> & "quote"',
+      },
+    ],
+  });
+  assert.match(escaped, /name="a&amp;b"/);
+  assert.match(escaped, /message="bad &lt;tag&gt; &amp; &quot;quote&quot;"/);
 });
 
 test("cli help lists all commands, diagnostics, verify-replay and replay-diff options", () => {
