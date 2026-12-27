@@ -32,9 +32,24 @@ play and regression.
 
 | Component | Version |
 | --- | --- |
-| Godot | 4.8 .NET (use the console executable on Windows for headless output) |
-| .NET SDK | 10 |
-| Node.js | 22 or newer |
+| Godot | 4.8.x .NET (primary) or 4.7.x .NET (compatibility); use the console executable on Windows for headless output |
+| .NET SDK | 10 for Godot 4.8 projects; 8 or newer for Godot 4.7 projects |
+| Node.js | 22 or newer (22 and 24 are tested) |
+
+## Compatibility
+
+| Godot | Status | .NET target | Notes |
+| --- | --- | --- | --- |
+| 4.8.x .NET | Supported (primary) | `net10.0` | Matches `Godot.NET.Sdk` `4.8.0`; `Build & Test` runs 4.8.0 with .NET 10 and Node 22, the compatibility matrix also runs Node 24. |
+| 4.7.x .NET | Supported | `net8.0` | The compatibility matrix runs 4.7.2 with .NET 8 and Node 22 and 24. |
+| 4.6.x and older 4.x .NET | Not supported | — | Untested; use Godot 4.7 or 4.8. |
+| 4.x standard (GDScript-only) | Not supported | — | The addon is C# and cannot load in builds without .NET; tracked in [#27](https://github.com/sighmonk/godot-agent-play/issues/27). |
+| 3.x (legacy Mono) | Not supported | — | Different engine module and API. |
+
+The addon source is compiled inside your game project, so use the `Godot.NET.Sdk` version that
+matches your engine: `4.7.x` with a Godot 4.7 project and `net8.0` (or newer), `4.8.0` with a
+Godot 4.8 project and `net10.0`. This repository pins `Godot.NET.Sdk` `4.8.0` and `net10.0` in its
+csproj files; the CI compatibility jobs retarget a checkout to `4.7.2` and `net8.0` before building.
 
 ## Repository layout
 
@@ -151,7 +166,9 @@ node --test mcp-server/test/integration.test.mjs
 ```
 
 CI runs the build, format check, xUnit tests, the headless fixture sandbox, both fixture scenarios
-and the Node unit and MCP integration tests.
+and the Node unit and MCP integration tests in the required `Build & Test` job, plus a
+`Compatibility` matrix covering Godot 4.7.2 with .NET 8 (`net8.0`) and Node 22/24, and Godot 4.8.0
+with Node 24.
 
 Changes follow the issue -> branch -> PR -> squash merge to main workflow described in
 [AGENTS.md](AGENTS.md); `main` requires a green CI run before merging.
