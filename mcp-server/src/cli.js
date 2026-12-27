@@ -360,7 +360,7 @@ export function formatInstallInstructions(result) {
     "The addon is optional: the default no-addon runtime launches the bundled copy of the same",
     "GDScript files with `--script`, so nothing has to live in the project.",
     "",
-    "Next steps with the addon installed (Godot 4.2+; the Windows stdio bridge needs 4.3+):",
+    "Next steps with the addon installed (requires Godot 4.3+ on all platforms):",
     "1. Create an adapter script (or run `godot-agent-play init-adapter <project>`).",
     "2. Point the MCP server at the adapter and the project addon runtime:",
     `   godot-agent-play --project "${result.projectDir}" --adapter res://AgentPlay/GameAdapter.gd \\`,

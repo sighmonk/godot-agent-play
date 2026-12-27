@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 import {
   CliError,
   PACKAGE_ROOT,
+  formatInstallInstructions,
   installAddon,
   parseCliArgs,
   resolveGodotPath,
@@ -545,6 +546,7 @@ test("init-adapter writes the GDScript adapter scaffold and refuses overwrite wi
   assert.match(readme, /res:\/\/addons\/agent_play\/agent_play_bridge\.gd/);
   assert.match(readme, /res:\/\/AgentPlay\/Bridge\.tscn/);
   assert.match(readme, /agent_play_runner_main\.gd/);
+  assert.match(readme, /Godot 4\.3 or newer/);
   assert.match(readme, /save_replay/);
   assert.match(readme, /firstDifference: null/);
 
@@ -647,6 +649,7 @@ test("install-addon copies the addon, refuses overwrite and supports force", () 
   writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
   const result = installAddon({ projectDir, force: false });
   assert.equal(result.target, join(projectDir, "addons", "agent_play"));
+  assert.match(formatInstallInstructions(result), /requires Godot 4\.3\+/);
   assert.ok(existsSync(join(result.target, "agent_play_bridge.gd")));
   assert.ok(existsSync(join(result.target, "agent_play_bridge_main.gd")));
   assert.ok(existsSync(join(result.target, "agent_play_runner_main.gd")));

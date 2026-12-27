@@ -388,8 +388,8 @@ ${fence}powershell
 godot-agent-play --project "C:\\path\\to\\project" --adapter res://AgentPlay/${className}.gd
 ${fence}
 
-This works with standard Godot 4.2 or newer (also 4.3+ on Windows for the stdio bridge; Godot 4.2
-on Windows cannot read piped stdin). No editor scene is required.
+This works with standard Godot 4.3 or newer on Windows, Linux and macOS. No editor scene is
+required.
 
 ## 2. Optional: addon runtime or editor-authored bridge scene
 
@@ -404,7 +404,7 @@ ${fence}
 Or author a bridge scene in the Godot editor (scene files belong to the editor; do not create or
 edit \`.tscn\` by hand):
 
-1. Open the project in Godot 4.2+ (standard or .NET).
+1. Open the project in Godot 4.3+ (standard or .NET).
 2. Create a new scene (**Scene -> New Scene**), choose **Other Node -> Node** as the root, rename
    it \`Bridge\` and attach \`res://addons/agent_play/agent_play_bridge.gd\`.
 3. Add a child node (**Add Child Node -> Node**), rename it \`Adapter\` and attach
