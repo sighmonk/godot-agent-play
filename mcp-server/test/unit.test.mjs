@@ -11,8 +11,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { after, test } from "node:test";
+import { AgentPlayBridge } from "../src/bridge.js";
 import {
   ADDON_MANIFEST_FILE,
   AddonError,
@@ -61,7 +62,7 @@ import {
   parseObservationSchema,
 } from "../src/replay-diff.js";
 import { initAdapter, ScaffoldError } from "../src/scaffold.js";
-import { buildTools, validateManifest } from "../src/server.js";
+import { buildTools, createAgentPlayServer, validateManifest } from "../src/server.js";
 import { buildVerifyGodotArgs, resolveReplayFile, VerifyReplayError } from "../src/verify.js";
 import {
   diffReplayTexts,
@@ -3680,4 +3681,1101 @@ test("update-addon CLI covers --json, --check, --dry-run and version errors", ()
   assert.equal(human.status, 0, human.stderr);
   assert.match(human.stdout, /already up to date/);
   assert.match(human.stdout, /Next steps:/);
+});
+
+const TOOL_NAMES = [
+  "reset",
+  "observe",
+  "step",
+  "run_until",
+  "list_scenarios",
+  "save_replay",
+  "load_replay",
+];
+
+const serverOutputs = new WeakMap();
+
+function createServerWithOutput(options) {
+  const chunks = [];
+  const server = createAgentPlayServer({
+    ...options,
+    writeOutput: (text) => {
+      chunks.push(text);
+    },
+  });
+  serverOutputs.set(server, chunks);
+  return server;
+}
+
+async function sendServerLine(server, message) {
+  const line = typeof message === "string" ? message : JSON.stringify(message);
+  const chunks = serverOutputs.get(server);
+  const before = chunks.length;
+  await server.handleLine(line);
+  const output = chunks.slice(before).join("");
+  const lines = output.split("\n").filter((entry) => entry.length > 0);
+  if (lines.length === 0) {
+    return null;
+  }
+  assert.equal(lines.length, 1, `expected one JSON-RPC line, got ${lines.length}: ${output.slice(0, 400)}`);
+  return JSON.parse(lines[0]);
+}
+
+function createUnitServer(options = {}) {
+  const projectDir = options.projectDir ?? tempDir("gap-unit-project-");
+  const replaysDir = options.replaysDir ?? tempDir("gap-unit-replays-");
+  const calls = [];
+  const server = createServerWithOutput({
+    projectDir,
+    godotPath: "godot-not-spawned",
+    adapterPath: "res://Fixture/FakeAdapter.gd",
+    replaysDir,
+  });
+  server.bridge.request = async (command, params = {}, timeoutMs = 30000) => {
+    calls.push({ command, params, timeoutMs });
+    if (options.request) {
+      return await options.request(command, params, timeoutMs);
+    }
+    throw new Error(`Unexpected bridge request '${command}'.`);
+  };
+  return { server, calls, replaysDir, projectDir };
+}
+
+function writeFakeBridgeScript(dir, options = {}) {
+  const ready = options.ready ?? { ready: true, protocolVersion: PROTOCOL_VERSION };
+  const scriptPath = join(dir, "fake-bridge.mjs");
+  const source = [
+    'import { createInterface } from "node:readline";',
+    ...(options.imports ?? []),
+    'console.log("Godot Engine fake log line");',
+    ...(options.lines ?? []),
+    `console.log("@agent-play " + ${JSON.stringify(JSON.stringify(ready))});`,
+    'const rl = createInterface({ input: process.stdin });',
+    options.tail ?? "",
+    'rl.on("close", () => process.exit(0));',
+    "",
+  ].join("\n");
+  writeFileSync(scriptPath, source, "utf8");
+  return scriptPath;
+}
+
+function createFakeBridge(scriptPath) {
+  const bridge = new AgentPlayBridge({
+    projectDir: tempDir("gap-fake-bridge-"),
+    godotPath: process.execPath,
+    adapterPath: "res://Fixture/FakeAdapter.gd",
+  });
+  bridge.buildGodotArgs = () => [scriptPath];
+  return bridge;
+}
+
+test("JSON-RPC error surfaces cover malformed lines, invalid requests, notifications and methods", async () => {
+  const { server } = createUnitServer({
+    request: async (command) => {
+      if (command === "manifest") {
+        return { id: 1, ok: true, manifest: FIXTURE_MANIFEST };
+      }
+      if (command === "scenarios") {
+        return { id: 2, ok: true, scenarios: FIXTURE_MANIFEST.scenarios };
+      }
+      throw new Error(`Unexpected bridge request '${command}'.`);
+    },
+  });
+  try {
+    for (const malformed of ["{not json", '{"jsonrpc":"2.0","id":1,"method":"ping"', ""]) {
+      const response = await sendServerLine(server, malformed);
+      assert.equal(response.jsonrpc, "2.0");
+      assert.equal(response.id, null);
+      assert.equal(response.error.code, -32700, `parse error for ${JSON.stringify(malformed)}`);
+      assert.match(response.error.message, /^Parse error:/);
+    }
+    for (const invalid of ["[]", '"text"', "42", "null", "true"]) {
+      const response = await sendServerLine(server, invalid);
+      assert.equal(response.jsonrpc, "2.0");
+      assert.equal(response.id, null, `invalid request id for ${invalid}`);
+      assert.equal(response.error.code, -32600, `invalid request code for ${invalid}`);
+      assert.equal(response.error.message, "Invalid Request");
+    }
+    const invalidWithId = await sendServerLine(server, { jsonrpc: "2.0", id: 5 });
+    assert.equal(invalidWithId.id, 5);
+    assert.equal(invalidWithId.error.code, -32600);
+    const invalidMethodType = await sendServerLine(server, { jsonrpc: "2.0", id: 6, method: 42 });
+    assert.equal(invalidMethodType.id, 6);
+    assert.equal(invalidMethodType.error.code, -32600);
+    const invalidNoId = await sendServerLine(server, { jsonrpc: "2.0" });
+    assert.equal(invalidNoId.id, null);
+    assert.equal(invalidNoId.error.code, -32600);
+
+    assert.equal(await sendServerLine(server, { jsonrpc: "2.0", method: "notifications/initialized" }), null);
+    assert.equal(await sendServerLine(server, { jsonrpc: "2.0", method: "notifications/unknown" }), null);
+
+    const initDefault = await sendServerLine(server, { jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+    assert.equal(initDefault.id, 1);
+    assert.equal(initDefault.result.protocolVersion, "2025-06-18");
+    assert.equal(initDefault.result.serverInfo.name, SERVER_NAME);
+    assert.equal(initDefault.result.serverInfo.version, SERVER_VERSION);
+    const initRequested = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: "init-string",
+      method: "initialize",
+      params: { protocolVersion: "2025-03-26" },
+    });
+    assert.equal(initRequested.id, "init-string");
+    assert.equal(initRequested.result.protocolVersion, "2025-03-26");
+    const pingZero = await sendServerLine(server, { jsonrpc: "2.0", id: 0, method: "ping" });
+    assert.equal(pingZero.id, 0);
+    assert.deepEqual(pingZero.result, {});
+
+    const unknownMethod = await sendServerLine(server, { jsonrpc: "2.0", id: 7, method: "resources/list" });
+    assert.equal(unknownMethod.id, 7);
+    assert.equal(unknownMethod.error.code, -32601);
+    assert.match(unknownMethod.error.message, /Method not found: resources\/list/);
+
+    const listed = await sendServerLine(server, { jsonrpc: "2.0", id: 8, method: "tools/list", params: {} });
+    assert.deepEqual(listed.result.tools.map((tool) => tool.name), TOOL_NAMES);
+
+    for (const params of [{}, null, [], { name: "" }, { name: 42 }]) {
+      const response = await sendServerLine(server, { jsonrpc: "2.0", id: 9, method: "tools/call", params });
+      assert.equal(response.error?.code, -32602, `tools/call params ${JSON.stringify(params)}`);
+      assert.match(response.error.message, /tools\/call requires a tool 'name'\./);
+    }
+
+    for (const name of [
+      "does_not_exist",
+      "constructor",
+      "toString",
+      "hasOwnProperty",
+      "__proto__",
+      "valueOf",
+    ]) {
+      const response = await sendServerLine(server, {
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name, arguments: {} },
+      });
+      assert.equal(response.result.isError, true, `tool '${name}' should be unknown`);
+      assert.ok(response.result.content[0].text.includes(`Unknown tool: ${name}`));
+      assert.equal(response.result.structuredContent, undefined);
+    }
+
+    for (const badArgs of [[], "text", 42, true]) {
+      const response = await sendServerLine(server, {
+        jsonrpc: "2.0",
+        id: 11,
+        method: "tools/call",
+        params: { name: "observe", arguments: badArgs },
+      });
+      assert.equal(response.result.isError, true);
+      assert.equal(response.result.content[0].text, "Tool arguments must be a JSON object.");
+    }
+
+    const extraArgument = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 12,
+      method: "tools/call",
+      params: { name: "observe", arguments: { extra: true } },
+    });
+    assert.equal(extraArgument.result.isError, true);
+    assert.match(extraArgument.result.content[0].text, /Unknown argument 'extra' for tool 'observe'\./);
+  } finally {
+    await server.shutdown();
+  }
+
+  const failing = createUnitServer({
+    request: async () => {
+      throw new Error("bridge exploded");
+    },
+  });
+  try {
+    const listFailure = await sendServerLine(failing.server, {
+      jsonrpc: "2.0",
+      id: 20,
+      method: "tools/list",
+      params: {},
+    });
+    assert.equal(listFailure.error.code, -32603);
+    assert.equal(listFailure.error.message, "bridge exploded");
+
+    const callFailure = await sendServerLine(failing.server, {
+      jsonrpc: "2.0",
+      id: 21,
+      method: "tools/call",
+      params: { name: "observe", arguments: {} },
+    });
+    assert.equal(callFailure.result.isError, true);
+    assert.equal(callFailure.result.content[0].text, "bridge exploded");
+  } finally {
+    await failing.server.shutdown();
+  }
+
+  const invalidManifest = createUnitServer({
+    request: async () => ({
+      id: 1,
+      ok: true,
+      manifest: {
+        ...FIXTURE_MANIFEST,
+        scenarios: [
+          {
+            ...FIXTURE_MANIFEST.scenarios[0],
+            policy: "missing_policy",
+          },
+        ],
+      },
+    }),
+  });
+  try {
+    const response = await sendServerLine(invalidManifest.server, {
+      jsonrpc: "2.0",
+      id: 22,
+      method: "tools/list",
+      params: {},
+    });
+    assert.equal(response.error.code, -32603);
+    assert.match(response.error.message, /references an unknown policy/);
+  } finally {
+    await invalidManifest.server.shutdown();
+  }
+});
+
+test("tools/call validates arguments and paths before contacting the bridge", async () => {
+  const replayText = JSON.stringify({
+    schemaVersion: 1,
+    seed: 5,
+    ticks: 0,
+    inputs: [],
+    observations: [{}],
+  });
+  const request = async (command, params) => {
+    switch (command) {
+      case "manifest":
+        return { id: 1, ok: true, manifest: FIXTURE_MANIFEST };
+      case "scenarios":
+        return { id: 2, ok: true, scenarios: FIXTURE_MANIFEST.scenarios };
+      case "reset":
+        return { id: 3, ok: true, seed: params.seed, tick: 0, observation: { tick: 0, seed: params.seed } };
+      case "observe":
+        return { id: 4, ok: true, seed: 5, tick: 0, observation: { tick: 0 } };
+      case "step":
+        return {
+          id: 5,
+          ok: true,
+          seed: 5,
+          tick: params.ticks,
+          ticks: params.ticks,
+          observation: { tick: params.ticks },
+          ...(params.trace ? { observations: [{ tick: 1 }] } : {}),
+        };
+      case "run_until":
+        return {
+          id: 6,
+          ok: true,
+          reached: true,
+          outcome: "condition",
+          condition: params.condition,
+          policy: params.policy ?? FIXTURE_MANIFEST.defaultPolicy,
+          ticksRun: 0,
+          tick: 0,
+          elapsedMs: 1,
+          observation: { tick: 0 },
+        };
+      case "replay":
+        return { id: 7, ok: true, seed: 5, ticks: 0, replay: replayText };
+      case "replay_verify":
+        return {
+          id: 8,
+          ok: true,
+          matches: true,
+          seed: 5,
+          ticks: 0,
+          observations: 1,
+          firstDifference: null,
+          observation: { tick: 0 },
+        };
+      default:
+        throw new Error(`Unexpected bridge request '${command}'.`);
+    }
+  };
+  const { server, calls, replaysDir } = createUnitServer({ request });
+  async function expectToolError(name, args, pattern, label = name) {
+    const before = calls.length;
+    const message = { jsonrpc: "2.0", id: 100, method: "tools/call", params: { name } };
+    if (args !== undefined) {
+      message.params.arguments = args;
+    }
+    const response = await sendServerLine(server, message);
+    assert.ok(response.result, `expected tool result for ${label}: ${JSON.stringify(response)}`);
+    assert.equal(response.result.isError, true, `expected tool error for ${label}`);
+    assert.match(response.result.content[0].text, pattern, `unexpected error text for ${label}`);
+    assert.equal(response.result.structuredContent, undefined, `error result must not include structuredContent for ${label}`);
+    assert.equal(calls.length, before, `invalid ${label} must not contact the bridge`);
+  }
+
+  try {
+    for (const badArgs of [[], "text", 42, true]) {
+      await expectToolError("observe", badArgs, /Tool arguments must be a JSON object\./, `observe arguments ${JSON.stringify(badArgs)}`);
+    }
+    const resetSeedError = /'seed' must be an integer between 0 and 9007199254740991\./;
+    await expectToolError("reset", undefined, resetSeedError, "reset missing arguments");
+    await expectToolError("reset", {}, resetSeedError, "reset missing seed");
+    for (const seed of [null, -1, 1.5, "1", true, [], {}, Number.MAX_SAFE_INTEGER + 1]) {
+      await expectToolError("reset", { seed }, resetSeedError, `reset seed ${JSON.stringify(seed)}`);
+    }
+    await expectToolError("reset", { seed: 1, extra: true }, /Unknown argument 'extra' for tool 'reset'\./, "reset extra argument");
+    await expectToolError("observe", { extra: true }, /Unknown argument 'extra' for tool 'observe'\./, "observe extra argument");
+
+    const stepActionsError = /'actions' must be an action object or an array of action objects\./;
+    const stepArrayError = /'actions' array must contain between 1 and 1200 actions\./;
+    const stepTicksError = /'ticks' must be an integer between 1 and 1200\./;
+    await expectToolError("step", undefined, stepActionsError, "step missing arguments");
+    await expectToolError("step", {}, stepActionsError, "step missing actions");
+    for (const actions of [null, "x", 5, true]) {
+      await expectToolError("step", { actions }, stepActionsError, `step actions ${JSON.stringify(actions)}`);
+    }
+    await expectToolError("step", { actions: [] }, stepArrayError, "step empty actions");
+    await expectToolError(
+      "step",
+      { actions: Array.from({ length: 1201 }, () => ({})) },
+      stepArrayError,
+      "step oversized actions",
+    );
+    for (const ticks of [0, 1201, 1.5, "1", true, null]) {
+      await expectToolError("step", { actions: { moveX: 0.5 }, ticks }, stepTicksError, `step ticks ${JSON.stringify(ticks)}`);
+    }
+    await expectToolError(
+      "step",
+      { actions: [{}, {}], ticks: 1 },
+      /'ticks' must be omitted or equal the number of actions when 'actions' has several entries\./,
+      "step multi-action ticks mismatch",
+    );
+    await expectToolError("step", { actions: {}, trace: "yes" }, /'trace' must be a boolean\./, "step trace type");
+    await expectToolError("step", { actions: {}, extra: true }, /Unknown argument 'extra' for tool 'step'\./, "step extra argument");
+
+    const conditionError = /'condition' must be a non-empty condition string/;
+    await expectToolError("run_until", undefined, conditionError, "run_until missing arguments");
+    await expectToolError("run_until", {}, conditionError, "run_until missing condition");
+    for (const condition of ["", "   ", 5, null]) {
+      await expectToolError("run_until", { condition }, conditionError, `run_until condition ${JSON.stringify(condition)}`);
+    }
+    for (const policy of ["", 5, null]) {
+      await expectToolError(
+        "run_until",
+        { condition: "kills >= 1", policy },
+        /'policy' must be a non-empty string\./,
+        `run_until policy ${JSON.stringify(policy)}`,
+      );
+    }
+    for (const options of [[], null, "x", 5]) {
+      await expectToolError(
+        "run_until",
+        { condition: "kills >= 1", options },
+        /'options' must be a JSON object\./,
+        `run_until options ${JSON.stringify(options)}`,
+      );
+    }
+    const timeoutError = /'timeoutMs' must be an integer between 100 and 60000\./;
+    for (const timeoutMs of [99, 60001, 100.5, "100", true, null]) {
+      await expectToolError(
+        "run_until",
+        { condition: "kills >= 1", timeoutMs },
+        timeoutError,
+        `run_until timeoutMs ${JSON.stringify(timeoutMs)}`,
+      );
+    }
+    await expectToolError(
+      "run_until",
+      { condition: "kills >= 1", trace: "yes" },
+      /'trace' must be a boolean\./,
+      "run_until trace type",
+    );
+    await expectToolError(
+      "run_until",
+      { condition: "kills >= 1", extra: true },
+      /Unknown argument 'extra' for tool 'run_until'\./,
+      "run_until extra argument",
+    );
+
+    await expectToolError("list_scenarios", { extra: true }, /Unknown argument 'extra' for tool 'list_scenarios'\./, "list_scenarios extra argument");
+
+    const replayNameError = /'name' must match \^\[A-Za-z0-9\]\[A-Za-z0-9\._-\]\{0,63\}\$ \(no path separators\)\./;
+    const badNames = [
+      "../escape",
+      "..\\escape",
+      "sub/dir",
+      "sub\\dir",
+      "..",
+      ".",
+      ".hidden",
+      "-dash",
+      "a b",
+      "a\u0000b",
+      "C:\\evil",
+      "C:/evil",
+      "/etc/passwd",
+      "name\n",
+      "a".repeat(65),
+      "a".repeat(50000),
+    ];
+    for (const name of badNames) {
+      for (const tool of ["save_replay", "load_replay"]) {
+        const label = `${tool} name ${JSON.stringify(name.length > 80 ? `${name.slice(0, 20)}...` : name)}`;
+        await expectToolError(tool, { name }, replayNameError, label);
+      }
+    }
+    await expectToolError("save_replay", {}, replayNameError, "save_replay missing name");
+    await expectToolError("load_replay", {}, replayNameError, "load_replay missing name");
+    for (const name of [null, 5, true]) {
+      await expectToolError("save_replay", { name }, replayNameError, `save_replay name ${JSON.stringify(name)}`);
+      await expectToolError("load_replay", { name }, replayNameError, `load_replay name ${JSON.stringify(name)}`);
+    }
+    await expectToolError("save_replay", { name: "ok", extra: true }, /Unknown argument 'extra' for tool 'save_replay'\./, "save_replay extra argument");
+    await expectToolError("load_replay", { name: "ok", extra: true }, /Unknown argument 'extra' for tool 'load_replay'\./, "load_replay extra argument");
+    assert.equal(calls.length, 0, "invalid tool calls must not reach the bridge");
+    assert.deepEqual(readdirSync(replaysDir), [], "invalid replay names must not write files");
+
+    const reset = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "reset", arguments: { seed: 42 } },
+    });
+    assert.equal(reset.result.isError, undefined);
+    assert.deepEqual(reset.result.structuredContent, { seed: 42, tick: 0, observation: { tick: 0, seed: 42 } });
+    assert.equal(calls.at(-1).command, "reset");
+    assert.deepEqual(calls.at(-1).params, { seed: 42 });
+    assert.equal(calls.at(-1).timeoutMs, 30000);
+
+    const observe = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "observe", arguments: {} },
+    });
+    assert.equal(observe.result.isError, undefined);
+    assert.equal(calls.at(-1).command, "observe");
+    assert.deepEqual(calls.at(-1).params, {});
+
+    const objectStep = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "step", arguments: { actions: { moveX: 0.5 }, ticks: 2, trace: true } },
+    });
+    assert.equal(objectStep.result.isError, undefined);
+    assert.equal(calls.at(-1).command, "step");
+    assert.deepEqual(calls.at(-1).params, { actions: { moveX: 0.5 }, ticks: 2, trace: true });
+    assert.deepEqual(objectStep.result.structuredContent.observations, [{ tick: 1 }]);
+
+    const arrayStep = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "step", arguments: { actions: [{ moveZ: 1 }, { moveX: 1 }] } },
+    });
+    assert.equal(arrayStep.result.isError, undefined);
+    assert.deepEqual(calls.at(-1).params, { actions: [{ moveZ: 1 }, { moveX: 1 }], ticks: 2 });
+    assert.equal(arrayStep.result.structuredContent.observations, undefined);
+
+    const runUntil = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: {
+        name: "run_until",
+        arguments: {
+          condition: "time >= 1",
+          policy: "chase_attack",
+          options: { stopDistance: 0.5 },
+          timeoutMs: 1500,
+          trace: false,
+        },
+      },
+    });
+    assert.equal(runUntil.result.isError, undefined);
+    assert.equal(calls.at(-1).command, "run_until");
+    assert.deepEqual(calls.at(-1).params, {
+      condition: "time >= 1",
+      policy: "chase_attack",
+      options: { stopDistance: 0.5 },
+      timeoutMs: 1500,
+      trace: false,
+    });
+    assert.equal(calls.at(-1).timeoutMs, 21500);
+
+    const runUntilDefaults = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "run_until", arguments: { condition: "time >= 1" } },
+    });
+    assert.equal(runUntilDefaults.result.isError, undefined);
+    assert.deepEqual(calls.at(-1).params, { condition: "time >= 1", timeoutMs: 10000 });
+    assert.equal(calls.at(-1).timeoutMs, 30000);
+
+    const scenarios = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "list_scenarios", arguments: {} },
+    });
+    assert.equal(scenarios.result.isError, undefined);
+    assert.equal(calls.at(-1).command, "scenarios");
+    assert.deepEqual(scenarios.result.structuredContent.scenarios, FIXTURE_MANIFEST.scenarios);
+
+    const saved = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 8,
+      method: "tools/call",
+      params: { name: "save_replay", arguments: { name: "valid-name_1" } },
+    });
+    assert.equal(saved.result.isError, undefined);
+    const savedContent = saved.result.structuredContent;
+    assert.equal(savedContent.name, "valid-name_1");
+    assert.equal(savedContent.path, resolve(replaysDir, "valid-name_1.json"));
+    assert.equal(savedContent.seed, 5);
+    assert.equal(savedContent.ticks, 0);
+    assert.equal(savedContent.observations, 1);
+    assert.equal(readFileSync(resolve(replaysDir, "valid-name_1.json"), "utf8"), replayText);
+    assert.equal(calls.at(-1).command, "replay");
+    assert.deepEqual(calls.at(-1).params, {});
+    assert.deepEqual(readdirSync(replaysDir), ["valid-name_1.json"]);
+
+    const loaded = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 9,
+      method: "tools/call",
+      params: { name: "load_replay", arguments: { name: "valid-name_1" } },
+    });
+    assert.equal(loaded.result.isError, undefined);
+    const loadedContent = loaded.result.structuredContent;
+    assert.equal(loadedContent.name, "valid-name_1");
+    assert.equal(loadedContent.path, resolve(replaysDir, "valid-name_1.json"));
+    assert.equal(loadedContent.matches, true);
+    assert.equal(loadedContent.seed, 5);
+    assert.equal(loadedContent.ticks, 0);
+    assert.equal(loadedContent.observations, 1);
+    assert.equal(loadedContent.firstDifference, null);
+    assert.deepEqual(loadedContent.observation, { tick: 0 });
+    assert.equal(calls.at(-1).command, "replay_verify");
+    assert.deepEqual(calls.at(-1).params, { replay: replayText });
+
+    writeFileSync(join(replaysDir, "broken.json"), "{not json", "utf8");
+    const beforeBroken = calls.length;
+    const broken = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 10,
+      method: "tools/call",
+      params: { name: "load_replay", arguments: { name: "broken" } },
+    });
+    assert.equal(broken.result.isError, true);
+    assert.match(broken.result.content[0].text, /Replay file is not valid JSON:/);
+    assert.equal(calls.length, beforeBroken, "invalid replay files must not reach the bridge");
+
+    const missing = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 11,
+      method: "tools/call",
+      params: { name: "load_replay", arguments: { name: "does-not-exist" } },
+    });
+    assert.equal(missing.result.isError, true);
+    assert.match(missing.result.content[0].text, /Replay not found:/);
+    assert.equal(calls.length, beforeBroken, "missing replay files must not reach the bridge");
+  } finally {
+    await server.shutdown();
+  }
+});
+
+test("server bounds oversized JSON-RPC and tool inputs with structured errors", async () => {
+  let seenCondition = "";
+  const { server } = createUnitServer({
+    request: async (command, params) => {
+      if (command === "run_until") {
+        seenCondition = params.condition;
+        throw new Error("Invalid condition: Condition is nested deeper than 32 levels.");
+      }
+      throw new Error(`Unexpected bridge request '${command}'.`);
+    },
+  });
+  try {
+    const start = Date.now();
+    const hugeMalformed = await sendServerLine(server, `{"jsonrpc":"2.0",${"x".repeat(500000)}`);
+    assert.equal(hugeMalformed.error.code, -32700);
+    const hugeScalar = await sendServerLine(server, JSON.stringify("x".repeat(500000)));
+    assert.equal(hugeScalar.error.code, -32600);
+
+    const hugeToolName = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "x".repeat(100000), arguments: {} },
+    });
+    assert.equal(hugeToolName.result.isError, true);
+    assert.ok(hugeToolName.result.content[0].text.startsWith("Unknown tool: "));
+
+    const hugeSeed = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "reset", arguments: { seed: "9".repeat(100000) } },
+    });
+    assert.equal(hugeSeed.result.isError, true);
+    assert.match(hugeSeed.result.content[0].text, /'seed' must be an integer between 0 and 9007199254740991\./);
+
+    const hugeName = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "save_replay", arguments: { name: "a".repeat(100000) } },
+    });
+    assert.equal(hugeName.result.isError, true);
+    assert.match(hugeName.result.content[0].text, /'name' must match/);
+
+    const hugeUnknownKey = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "observe", arguments: { ["k".repeat(50000)]: true } },
+    });
+    assert.equal(hugeUnknownKey.result.isError, true);
+    assert.ok(hugeUnknownKey.result.content[0].text.startsWith("Unknown argument '"));
+
+    const hugeActions = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "step", arguments: { actions: Array.from({ length: 10000 }, () => ({})) } },
+    });
+    assert.equal(hugeActions.result.isError, true);
+    assert.match(hugeActions.result.content[0].text, /'actions' array must contain between 1 and 1200 actions\./);
+
+    const hugeCondition = `(`.repeat(60000) + "kills >= 1" + ")".repeat(60000);
+    const hugeConditionResponse = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "run_until", arguments: { condition: hugeCondition } },
+    });
+    assert.equal(seenCondition, hugeCondition, "the server forwards large conditions to the bridge unchanged");
+    assert.equal(hugeConditionResponse.result.isError, true);
+    assert.match(hugeConditionResponse.result.content[0].text, /Invalid condition: Condition is nested deeper than 32 levels\./);
+    assert.ok(Date.now() - start < 5000, "oversized inputs are bounded in time");
+  } finally {
+    await server.shutdown();
+  }
+});
+
+test("bridge handles malformed protocol output, errors, timeouts and crashes", async () => {
+  const scriptPath = writeFakeBridgeScript(tempDir("gap-fake-script-"), {
+    tail: `
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.cmd === "ping") {
+    console.log("fake log before response " + message.id);
+    console.log("@agent-play not-json");
+    console.log("@agent-play null");
+    console.log("@agent-play 42");
+    console.log("@agent-play [1, 2]");
+    console.log("@agent-play " + JSON.stringify({ id: message.id, ok: true, pong: true, echo: message.value }));
+  } else if (message.cmd === "error") {
+    console.log("@agent-play " + JSON.stringify({ id: message.id, ok: false, error: 123 }));
+  } else if (message.cmd === "hang") {
+    // Deliberately never answer.
+  } else if (message.cmd === "crash") {
+    process.exit(3);
+  }
+});
+`,
+  });
+
+  const bridge = createFakeBridge(scriptPath);
+  try {
+    const pong = await bridge.request("ping", { value: "x" }, 5000);
+    assert.equal(pong.pong, true);
+    assert.equal(pong.echo, "x");
+    await assert.rejects(
+      bridge.request("error", {}, 5000),
+      (error) => error.message === "123",
+    );
+  } finally {
+    await bridge.close();
+  }
+
+  const timeoutBridge = createFakeBridge(scriptPath);
+  try {
+    const start = Date.now();
+    const rejectMessage = (promise) => promise.then(
+      () => "resolved",
+      (error) => error.message,
+    );
+    const first = rejectMessage(timeoutBridge.request("hang", {}, 150));
+    const second = rejectMessage(timeoutBridge.request("hang", {}, 10000));
+    const [firstMessage, secondMessage] = await Promise.all([first, second]);
+    assert.match(firstMessage, /timed out after 150 ms\./);
+    assert.match(secondMessage, /timed out after 150 ms\./);
+    assert.ok(Date.now() - start < 3000, "timeout rejects pending requests promptly");
+    assert.equal(timeoutBridge.child, null);
+    assert.equal(timeoutBridge.pending.size, 0);
+    const restarted = await timeoutBridge.request("ping", { value: 7 }, 5000);
+    assert.equal(restarted.pong, true);
+    assert.equal(restarted.echo, 7);
+  } finally {
+    await timeoutBridge.close();
+  }
+
+  const crashBridge = createFakeBridge(scriptPath);
+  try {
+    await assert.rejects(
+      crashBridge.request("crash", {}, 5000),
+      /exited \(code=3/,
+    );
+    assert.equal(crashBridge.child, null);
+    const restarted = await crashBridge.request("ping", { value: "after-crash" }, 5000);
+    assert.equal(restarted.pong, true);
+    assert.equal(restarted.echo, "after-crash");
+  } finally {
+    await crashBridge.close();
+  }
+
+  const mismatchScript = writeFakeBridgeScript(tempDir("gap-fake-mismatch-"), {
+    ready: { ready: true, protocolVersion: PROTOCOL_VERSION + 1 },
+    tail: 'rl.on("line", () => {});',
+  });
+  const mismatchBridge = createFakeBridge(mismatchScript);
+  try {
+    await assert.rejects(
+      mismatchBridge.request("ping", {}, 5000),
+      /protocolVersion 2 does not match server protocol 1/,
+    );
+    assert.equal(mismatchBridge.child, null);
+  } finally {
+    await mismatchBridge.close();
+  }
+
+  const failedScript = writeFakeBridgeScript(tempDir("gap-fake-failed-"), {
+    ready: { ready: false, error: 123 },
+    tail: 'rl.on("line", () => {});',
+  });
+  const failedBridge = createFakeBridge(failedScript);
+  try {
+    await assert.rejects(
+      failedBridge.request("ping", {}, 5000),
+      /failed to start: 123\./,
+    );
+  } finally {
+    await failedBridge.close();
+  }
+
+  const exitScript = writeFakeBridgeScript(tempDir("gap-fake-exit-"), {
+    lines: ['process.exit(4);'],
+  });
+  const exitBridge = createFakeBridge(exitScript);
+  try {
+    await assert.rejects(exitBridge.request("ping", {}, 5000), /exited \(code=4/);
+  } finally {
+    await exitBridge.close();
+  }
+});
+
+test("MCP server respawns a crashed bridge process", async () => {
+  const dir = tempDir("gap-server-crash-");
+  const marker = join(dir, "crashed.marker");
+  const scriptPath = writeFakeBridgeScript(dir, {
+    imports: ['import { existsSync, writeFileSync } from "node:fs";'],
+    tail: `
+const marker = ${JSON.stringify(marker)};
+const manifest = ${JSON.stringify(FIXTURE_MANIFEST)};
+rl.on("line", (line) => {
+  let message;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    return;
+  }
+  const send = (payload) => console.log("@agent-play " + JSON.stringify({ id: message.id, ...payload }));
+  if (message.cmd === "manifest") {
+    send({ ok: true, manifest });
+  } else if (message.cmd === "scenarios") {
+    send({ ok: true, scenarios: manifest.scenarios });
+  } else if (message.cmd === "reset") {
+    send({ ok: true, seed: message.seed, tick: 0, observation: { tick: 0, seed: message.seed } });
+  } else if (message.cmd === "observe") {
+    if (!existsSync(marker)) {
+      writeFileSync(marker, "crashed");
+      process.exit(2);
+    }
+    send({ ok: true, seed: 1, tick: 0, observation: { tick: 0 } });
+  } else {
+    send({ ok: false, error: "unknown command" });
+  }
+});
+`,
+  });
+  const server = createServerWithOutput({
+    projectDir: tempDir("gap-server-crash-project-"),
+    godotPath: process.execPath,
+    adapterPath: "res://Fixture/FakeAdapter.gd",
+    replaysDir: tempDir("gap-server-crash-replays-"),
+  });
+  server.bridge.buildGodotArgs = () => [scriptPath];
+  try {
+    const listed = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+      params: {},
+    });
+    assert.deepEqual(listed.result.tools.map((tool) => tool.name), TOOL_NAMES);
+
+    const crashed = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "observe", arguments: {} },
+    });
+    assert.equal(crashed.result.isError, true);
+    assert.match(crashed.result.content[0].text, /exited \(code=2/);
+
+    const restarted = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "observe", arguments: {} },
+    });
+    assert.equal(restarted.result.isError, undefined);
+    assert.deepEqual(restarted.result.structuredContent.observation, { tick: 0 });
+
+    const reset = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "reset", arguments: { seed: 9 } },
+    });
+    assert.equal(reset.result.isError, undefined);
+    assert.equal(reset.result.structuredContent.seed, 9);
+  } finally {
+    await server.shutdown();
+  }
+});
+
+test("validateManifest rejects malformed manifest edge cases", () => {
+  const withOverrides = (overrides) => ({ ...FIXTURE_MANIFEST, ...overrides });
+  for (const invalid of [undefined, null, [], "text", 0, true]) {
+    assert.throws(() => validateManifest(invalid), /invalid manifest/);
+  }
+  for (const observationSchemaVersion of [undefined, null, 0, -1, 1.5, "1"]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ observationSchemaVersion })),
+      /observationSchemaVersion must be a positive integer/,
+    );
+  }
+  for (const name of ["", "   ", 5, null]) {
+    assert.throws(() => validateManifest(withOverrides({ name })), /has no name/);
+  }
+  for (const description of ["", "   ", 5, null]) {
+    assert.throws(() => validateManifest(withOverrides({ description })), /has no description/);
+  }
+  for (const actionSchema of [null, [], "x", 5]) {
+    assert.throws(() => validateManifest(withOverrides({ actionSchema })), /actionSchema must be a JSON object/);
+  }
+  for (const observationSchema of [null, [], "x", 5]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ observationSchema })),
+      /observationSchema must be a JSON object/,
+    );
+  }
+  for (const field of ["metrics", "policies", "scenarios"]) {
+    for (const value of [null, {}, "x", 5]) {
+      assert.throws(() => validateManifest(withOverrides({ [field]: value })), /metrics, policies and scenarios/);
+    }
+  }
+
+  for (const entry of [null, "x", 5, []]) {
+    assert.throws(() => validateManifest(withOverrides({ metrics: [entry] })), /invalid metric entry/);
+    assert.throws(() => validateManifest(withOverrides({ policies: [entry] })), /invalid policy entry/);
+    assert.throws(() => validateManifest(withOverrides({ scenarios: [entry] })), /invalid scenario entry/);
+  }
+  for (const name of ["", "   ", 5, null]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ metrics: [{ name, kind: "number", description: "Metric." }] })),
+      /invalid metric entry/,
+    );
+  }
+  for (const kind of [undefined, null, "bool", "number "]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ metrics: [{ name: "m", kind, description: "Metric." }] })),
+      /invalid kind/,
+    );
+  }
+  for (const name of ["1x", "bad name", "bad-name", "a.b"]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ metrics: [{ name, kind: "number", description: "Metric." }] })),
+      /must be an identifier/,
+    );
+  }
+  for (const name of ["and", "or", "AND", "Or"]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ metrics: [{ name, kind: "number", description: "Metric." }] })),
+      /reserved condition keyword/,
+    );
+  }
+  assert.throws(
+    () =>
+      validateManifest(
+        withOverrides({
+          metrics: [...FIXTURE_MANIFEST.metrics, { name: "STATE", kind: "number", description: "Dup." }],
+        }),
+      ),
+    /duplicate metric 'STATE'/,
+  );
+  for (const description of [undefined, "", "   ", 5]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ metrics: [{ name: "m", kind: "number", description }] })),
+      /metric 'm' has no description/,
+    );
+  }
+  assert.doesNotThrow(() =>
+    validateManifest(
+      withOverrides({
+        metrics: [...FIXTURE_MANIFEST.metrics, { name: "gracz_żółć", kind: "number", description: "Unicode." }],
+      }),
+    ),
+  );
+
+  for (const name of ["", "   ", 5, null]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ policies: [{ name, description: "Policy." }] })),
+      /invalid policy entry/,
+    );
+  }
+  assert.throws(
+    () =>
+      validateManifest(
+        withOverrides({
+          policies: [...FIXTURE_MANIFEST.policies, { name: "IDLE", description: "Dup." }],
+        }),
+      ),
+    /duplicate policy 'IDLE'/,
+  );
+  for (const description of [undefined, "", "   ", 5]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ policies: [{ name: "idle", description }] })),
+      /policy 'idle' has no description/,
+    );
+  }
+  for (const optionsSchema of [[], "x", 5, true]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ policies: [{ name: "idle", description: "Policy.", optionsSchema }] })),
+      /optionsSchema must be a JSON object/,
+    );
+  }
+  assert.doesNotThrow(() =>
+    validateManifest(
+      withOverrides({
+        defaultPolicy: null,
+        policies: [{ name: "idle", description: "Policy.", optionsSchema: null }],
+      }),
+    ),
+  );
+
+  for (const defaultPolicy of [5, true, [], {}]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ defaultPolicy })),
+      /defaultPolicy must be a string or null/,
+    );
+  }
+  assert.throws(
+    () => validateManifest(withOverrides({ defaultPolicy: "missing_policy" })),
+    /defaultPolicy 'missing_policy' is not declared in policies/,
+  );
+  assert.doesNotThrow(() => validateManifest(withOverrides({ defaultPolicy: "IDLE" })));
+  assert.doesNotThrow(() => validateManifest(withOverrides({ defaultPolicy: "   " })));
+
+  for (const id of ["", "   ", 5, null]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], id }] })),
+      /invalid scenario entry/,
+    );
+  }
+  assert.throws(
+    () =>
+      validateManifest(
+        withOverrides({
+          scenarios: [
+            FIXTURE_MANIFEST.scenarios[0],
+            { ...FIXTURE_MANIFEST.scenarios[0], id: "IDLE-2S" },
+          ],
+        }),
+      ),
+    /duplicate scenario 'IDLE-2S'/,
+  );
+  for (const description of [undefined, "", "   ", 5]) {
+    assert.throws(
+      () =>
+        validateManifest(
+          withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], description }] }),
+        ),
+      /scenario 'idle-2s' has no description/,
+    );
+  }
+  for (const policy of [undefined, "", "   ", 5, "missing_policy"]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], policy }] })),
+      /unknown policy/,
+    );
+  }
+  assert.doesNotThrow(() =>
+    validateManifest(withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], policy: "IDLE" }] })),
+  );
+  for (const seed of [undefined, null, -1, 1.5, "1", true, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], seed }] })),
+      /seed must be a non-negative integer/,
+    );
+  }
+  assert.doesNotThrow(() =>
+    validateManifest(
+      withOverrides({
+        scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], seed: Number.MAX_SAFE_INTEGER }],
+      }),
+    ),
+  );
+  for (const condition of [undefined, "", "   ", 5]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], condition }] })),
+      /has no condition/,
+    );
+  }
+  for (const timeoutMs of [undefined, null, 99, 60001, 100.5, "1000", true]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], timeoutMs }] })),
+      /timeoutMs must be between 100 and 60000/,
+    );
+  }
+  for (const timeoutMs of [100, 60000]) {
+    assert.doesNotThrow(() =>
+      validateManifest(withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], timeoutMs }] })),
+    );
+  }
+  for (const options of [[], "x", 5, true]) {
+    assert.throws(
+      () => validateManifest(withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], options }] })),
+      /options must be a JSON object/,
+    );
+  }
+  assert.doesNotThrow(() =>
+    validateManifest(withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], options: null }] })),
+  );
+  assert.doesNotThrow(() =>
+    validateManifest({
+      protocolVersion: PROTOCOL_VERSION,
+      name: "empty",
+      description: "Empty manifest.",
+      observationSchemaVersion: 1,
+      actionSchema: {},
+      observationSchema: {},
+      metrics: [],
+      policies: [],
+      scenarios: [],
+    }),
+  );
 });

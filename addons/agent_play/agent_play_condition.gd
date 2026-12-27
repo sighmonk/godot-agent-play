@@ -52,7 +52,11 @@ class TextNode:
 		if typeof(texts) != TYPE_DICTIONARY or not texts.has(metric):
 			condition.error_message = "Observation is missing text metric '%s'." % metric
 			return false
-		var actual := str(texts[metric])
+		var raw_text = texts[metric]
+		if typeof(raw_text) != TYPE_STRING and typeof(raw_text) != TYPE_STRING_NAME:
+			condition.error_message = "Observation text metric '%s' must be a string." % metric
+			return false
+		var actual := str(raw_text)
 		var equal := actual.to_lower() == expected.to_lower()
 		return not equal if negated else equal
 
@@ -71,7 +75,14 @@ class NumberNode:
 		if typeof(numbers) != TYPE_DICTIONARY or not numbers.has(metric):
 			condition.error_message = "Observation is missing numeric metric '%s'." % metric
 			return false
-		var actual := float(numbers[metric])
+		var raw_number = numbers[metric]
+		if typeof(raw_number) != TYPE_INT and typeof(raw_number) != TYPE_FLOAT:
+			condition.error_message = "Observation numeric metric '%s' must be a finite number." % metric
+			return false
+		var actual := float(raw_number)
+		if not is_finite(actual):
+			condition.error_message = "Observation numeric metric '%s' must be a finite number." % metric
+			return false
 		match comparison:
 			"==":
 				return actual == value
@@ -119,12 +130,15 @@ func parse_text(text: String, metrics: Array) -> String:
 		return tokenize_error
 	_index = 0
 	_parse_error = ""
-	_root = _parse_expression(0)
+	var parsed_root = _parse_expression(0)
 	if _parse_error != "":
+		_root = null
 		return _parse_error
 	if _current_kind() != TK_END:
 		var token = _current_token()
+		_root = null
 		return _error("Unexpected token '%s'" % str(token[1]), int(token[2]))
+	_root = parsed_root
 	return ""
 
 func evaluate(observation: Dictionary) -> bool:

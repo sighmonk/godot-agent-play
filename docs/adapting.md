@@ -85,7 +85,9 @@ Result dictionaries:
   (fixed key order, normalized numbers, defaults filled in). Return `{"ok": false, "error": ...}`
   for invalid input. The bridge passes normalized actions back to `apply_action`, stores them in
   the replay and re-normalizes replay inputs during `replay_verify`, so normalization must be
-  idempotent.
+  idempotent: normalizing an already normalized action must return identical JSON. The fixture
+  quantizes components to six decimals and allows for that quantization noise (unit length tolerance
+  `0.000002`) when checking the movement vector length so re-normalization is a no-op.
 - **`apply_action(normalized)`** runs on the harness before the tick's physics frame and must not
   advance simulation state itself; gameplay nodes advance in their own `_physics_process` during
   the resulting fixed tick. Edge-triggered inputs such as a pause toggle belong here, using a

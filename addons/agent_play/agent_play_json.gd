@@ -122,6 +122,20 @@ static func is_integer_value(value) -> bool:
 		return is_finite(value) and value == floor(value) and abs(value) <= MAX_EXACT_INTEGER
 	return false
 
+static func has_non_finite_number(value) -> bool:
+	match typeof(value):
+		TYPE_FLOAT:
+			return not is_finite(value)
+		TYPE_ARRAY:
+			for item in value:
+				if has_non_finite_number(item):
+					return true
+		TYPE_DICTIONARY:
+			for key in value.keys():
+				if has_non_finite_number(value[key]):
+					return true
+	return false
+
 static func parse_text(text: String) -> Dictionary:
 	var parser := JSON.new()
 	var error := parser.parse(text)

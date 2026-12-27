@@ -17,6 +17,7 @@ const MIN_RUN_UNTIL_TIMEOUT_MS := 100
 const MAX_RUN_UNTIL_TIMEOUT_MS := 60000
 const MAX_SAFE_INTEGER := 9007199254740991
 const READ_BUFFER_SIZE := 65536
+const EOF_EMPTY_READS := 8
 const REQUIRED_ADAPTER_METHODS := [
 	"get_manifest",
 	"is_run_active",
@@ -168,10 +169,17 @@ func _engine_version() -> String:
 	return str(info.get("string", "unknown version"))
 
 func _read_stdin_loop() -> void:
-	# Godot 4.3 read_string_from_stdin() takes no buffer size; 4.4 adds read_buffer_from_stdin() and the
-	# larger read size.
+	# Godot 4.3 read_string_from_stdin() takes no buffer size and blocks until a line break; 4.4+
+	# reads up to a buffer limit and strips trailing newlines. On 4.4+ a short read therefore ended
+	# at a line boundary, while full-size chunks continue an oversized line. Windows ReadFile can
+	# return up to READ_BUFFER_SIZE bytes; Unix fgets reads at most READ_BUFFER_SIZE - 1 bytes.
 	var large_buffer := OS.has_method("read_buffer_from_stdin")
+	var full_read_bytes := READ_BUFFER_SIZE
+	if OS.get_name() != "Windows":
+		full_read_bytes = READ_BUFFER_SIZE - 1
 	var pending := ""
+	var empty_reads := 0
+	var empty_last_ms := 0
 	while true:
 		var chunk: String
 		if large_buffer:
@@ -179,11 +187,31 @@ func _read_stdin_loop() -> void:
 		else:
 			chunk = str(OS.call("read_string_from_stdin"))
 		if chunk == "":
+			if not large_buffer:
+				# Godot 4.3 fgets returns "" only at EOF and includes newlines in normal lines.
+				if pending.strip_edges() != "":
+					_push_stdin_line(pending.strip_edges())
+					pending = ""
+				_push_stdin_line(null)
+				return
+			# On 4.4+ a stripped newline is indistinguishable from EOF on its own. A pending
+			# fragment is terminated by that newline; otherwise wait for consecutive immediate
+			# empty reads (EOF) while treating spaced empty reads as ignored blank lines.
 			if pending.strip_edges() != "":
-				_push_stdin_line(pending)
+				_push_stdin_line(pending.strip_edges())
 				pending = ""
-			_push_stdin_line(null)
-			return
+				empty_reads = 0
+				continue
+			var now := Time.get_ticks_msec()
+			if empty_reads > 0 and now - empty_last_ms > 50:
+				empty_reads = 0
+			empty_reads += 1
+			empty_last_ms = now
+			if empty_reads >= EOF_EMPTY_READS:
+				_push_stdin_line(null)
+				return
+			continue
+		empty_reads = 0
 		pending += chunk
 		while true:
 			var newline_index := pending.find("\n")
@@ -195,10 +223,21 @@ func _read_stdin_loop() -> void:
 				line = line.substr(0, line.length() - 1)
 			if line.strip_edges() != "":
 				_push_stdin_line(line)
+		if pending == "":
+			continue
+		if large_buffer and chunk.to_utf8_buffer().size() < full_read_bytes:
+			# 4.4+ strips a trailing newline; a non-full read therefore ended at a line boundary.
+			var completed := pending.strip_edges()
+			pending = ""
+			if completed != "":
+				_push_stdin_line(completed)
+			continue
 		var trimmed := pending.strip_edges()
-		if trimmed.begins_with("{") and trimmed.ends_with("}"):
-			var parsed = JSON.parse_string(trimmed)
-			if typeof(parsed) == TYPE_DICTIONARY:
+		if trimmed.begins_with("{"):
+			# Old/new engines can deliver a complete JSON object without its newline (or end a
+			# full buffer exactly on the object); queue it now instead of waiting for more input.
+			var parser := JSON.new()
+			if parser.parse(trimmed) == OK and typeof(parser.data) == TYPE_DICTIONARY:
 				_push_stdin_line(trimmed)
 				pending = ""
 
@@ -411,6 +450,8 @@ func _cmd_run_until(request: Dictionary) -> Dictionary:
 	if request.has("options") and request["options"] != null:
 		if typeof(request["options"]) != TYPE_DICTIONARY:
 			return _fail("'options' must be a JSON object.")
+		if _json.has_non_finite_number(request["options"]):
+			return _fail("'options' must contain only finite numbers.")
 		options_text = _json.encode(request["options"])
 	var timeout_property := _optional_int(request, "timeoutMs")
 	if not bool(timeout_property["ok"]):
@@ -624,6 +665,8 @@ func _normalize_action_text(action_json: String) -> Dictionary:
 func _normalize_action_value(value, label: String) -> Dictionary:
 	if typeof(value) != TYPE_DICTIONARY:
 		return _fail("%s must be a JSON object." % label)
+	if _json.has_non_finite_number(value):
+		return _fail("%s must contain only finite numbers." % label)
 	var normalized := _normalize_action_text(_json.encode(value))
 	if not bool(normalized["ok"]):
 		return _fail("Invalid %s: %s" % [label, str(normalized["error"])])

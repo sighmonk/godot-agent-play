@@ -23,6 +23,12 @@ func build(seed_value: int, inputs, observations, metadata) -> Dictionary:
 	var metadata_result := _validate_metadata(metadata)
 	if not bool(metadata_result["ok"]):
 		return metadata_result
+	if seed_value < 0 or seed_value > MAX_SAFE_INTEGER:
+		return {"ok": false, "error": "Replay seed must be a non-negative integer."}
+	if typeof(inputs) != TYPE_ARRAY and typeof(inputs) != TYPE_PACKED_STRING_ARRAY:
+		return {"ok": false, "error": "Replay inputs must be an array."}
+	if typeof(observations) != TYPE_ARRAY and typeof(observations) != TYPE_PACKED_STRING_ARRAY:
+		return {"ok": false, "error": "Replay observations must be an array."}
 	if inputs.size() > MAX_TICKS:
 		return {"ok": false, "error": "A replay can contain at most %d ticks." % MAX_TICKS}
 	if observations.size() != inputs.size() + 1:
@@ -61,8 +67,10 @@ func encode_metadata(metadata: Dictionary) -> String:
 		parts.append("\"godotVersion\":" + json.quote(str(metadata["godotVersion"])))
 	return "{" + ",".join(parts) + "}"
 
-func parse(replay_text: String) -> Dictionary:
-	if typeof(replay_text) != TYPE_STRING or replay_text.strip_edges() == "":
+func parse(replay_text) -> Dictionary:
+	if typeof(replay_text) != TYPE_STRING:
+		return {"ok": false, "error": "Replay must be a JSON string."}
+	if replay_text.strip_edges() == "":
 		return {"ok": false, "error": "Replay is empty."}
 	var parser := JSON.new()
 	var parse_error := parser.parse(replay_text)
@@ -72,6 +80,8 @@ func parse(replay_text: String) -> Dictionary:
 	if typeof(root) != TYPE_DICTIONARY:
 		return {"ok": false, "error": "Replay must be a JSON object."}
 	var json = _json()
+	if json.has_non_finite_number(root):
+		return {"ok": false, "error": "Replay must contain only finite numbers."}
 	if not root.has("schemaVersion") or not json.is_integer_value(root["schemaVersion"]):
 		return {"ok": false, "error": "Replay requires an integer 'schemaVersion'."}
 	var schema_version := int(root["schemaVersion"])
@@ -215,6 +225,8 @@ func _validate_object_json(value, label: String) -> String:
 		return "%s is not valid JSON: %s" % [label, parser.get_error_message()]
 	if typeof(parser.data) != TYPE_DICTIONARY:
 		return "%s must be a JSON object." % label
+	if _json().has_non_finite_number(parser.data):
+		return "%s must contain only finite numbers." % label
 	return ""
 
 func _json():
