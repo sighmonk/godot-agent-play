@@ -17,7 +17,7 @@ a small reference adapter and sandbox that exercises the full contract.
 | `Fixture/` | Reference adapter (`FixtureAdapter.cs`), bridge/runner/sandbox scenes and `FixtureSandbox.cs`. |
 | `mcp-server/` | Node 22+ ESM MCP stdio server, CLI and tests. Uses only Node built-ins. |
 | `Tests/AgentPlay.Tests/` | xUnit tests for the core rules. |
-| `docs/` | [Adapting your game](docs/adapting.md), [protocol](docs/protocol.md), [security](docs/security.md). Keep them in sync with behaviour and limits. |
+| `docs/` | [Adapting your game](docs/adapting.md), [MCP clients](docs/clients.md), [protocol](docs/protocol.md), [security](docs/security.md). Keep them in sync with behaviour and limits. |
 
 ## Requirements
 
@@ -98,10 +98,10 @@ godot --headless --path . res://Fixture/FixtureRunner.tscn -- --scenario=first-k
 
 - `Tests/AgentPlay.Tests/` covers the core rules (manifest validation, condition parsing,
   observation, replay format) without Godot.
-- `mcp-server/test/unit.test.mjs` covers CLI parsing, the addon installer, tool schema generation and
-  strict argument validation.
+- `mcp-server/test/unit.test.mjs` covers CLI parsing, the addon installer, client config generation,
+  tool schema generation and strict argument validation.
 - `mcp-server/test/integration.test.mjs` covers the full MCP server <-> Godot bridge flow using the
-  fixture.
+  fixture and starts the server from generated client configs.
 - `Fixture/FixtureSandbox.cs` covers seeding, normalization, pause/resume, batch parity, repeated
   determinism, scenarios, conditions and replay verification.
 - Add focused tests for behaviour the change introduces or fixes (including edge cases) in the

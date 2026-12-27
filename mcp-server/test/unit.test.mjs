@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ import {
   parseCliArgs,
   resolveGodotPath,
 } from "../src/cli.js";
+import { buildClientConfig, CLI_PATH, CLIENT_NAMES, SERVER_KEY } from "../src/clients.js";
 import { PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION } from "../src/protocol.js";
 import { buildTools, validateManifest } from "../src/server.js";
 
@@ -98,6 +100,196 @@ test("cli rejects missing bridge scene and invalid install invocation", () => {
   );
   const install = parseCliArgs(["install-addon", "game", "--force"], { cwd, env: {} });
   assert.deepEqual(install, { command: "install-addon", projectDir: join(cwd, "game"), force: true });
+});
+
+test("cli parses the config command for every supported client", () => {
+  const cwd = tempDir("gap-config-");
+  for (const client of CLIENT_NAMES) {
+    const parsed = parseCliArgs(
+      [
+        "config",
+        "--client",
+        client,
+        "--project",
+        "game",
+        "--bridge-scene",
+        "res://Bridge.tscn",
+        "--godot",
+        "/opt/godot",
+        "--replays-dir",
+        "replays",
+        "--node",
+        "node",
+      ],
+      { cwd, env: {} },
+    );
+    assert.equal(parsed.command, "config");
+    assert.equal(parsed.client, client);
+    assert.equal(parsed.projectDir, join(cwd, "game"));
+    assert.equal(parsed.bridgeScene, "res://Bridge.tscn");
+    assert.equal(parsed.godotPath, "/opt/godot");
+    assert.equal(parsed.replaysDir, join(cwd, "replays"));
+    assert.equal(parsed.nodePath, "node");
+  }
+
+  const fromEnv = parseCliArgs(["config", "--client", "claude"], {
+    cwd,
+    env: { AGENT_PLAY_BRIDGE_SCENE: "res://EnvBridge.tscn" },
+    nodePath: "custom-node",
+  });
+  assert.equal(fromEnv.client, "claude-code");
+  assert.equal(fromEnv.projectDir, cwd);
+  assert.equal(fromEnv.bridgeScene, "res://EnvBridge.tscn");
+  assert.equal(fromEnv.godotPath, "");
+  assert.equal(fromEnv.replaysDir, "");
+  assert.equal(fromEnv.nodePath, "custom-node");
+
+  assert.deepEqual(parseCliArgs(["config", "--help"], { cwd, env: {} }), { command: "help" });
+  assert.throws(
+    () => parseCliArgs(["config", "--bridge-scene", "res://B.tscn"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /config requires --client/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["config", "--client", "nope", "--bridge-scene", "res://B.tscn"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Unknown client 'nope'/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["config", "--client", "copilot"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /--bridge-scene is required/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["config", "--client", "copilot", "--bogus", "x"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Unknown config option: --bogus/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["config", "copilot"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Unexpected config argument: copilot/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["config", "--client"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /requires a value/.test(error.message),
+  );
+});
+
+test("client configs serialize the right schema and escape Windows paths", () => {
+  const windows = {
+    projectDir: "C:\\Games\\My Game",
+    bridgeScene: "res://AgentPlay/Bridge.tscn",
+    godotPath: "C:\\Godot\\4.8.0mono\\Godot_v4.8-stable_mono_win64_console.exe",
+    replaysDir: "C:\\Games\\My Game\\.agent-play\\replays",
+    nodePath: "C:\\Program Files\\nodejs\\node.exe",
+  };
+  const expectedArgs = [
+    CLI_PATH,
+    "--project",
+    windows.projectDir,
+    "--bridge-scene",
+    windows.bridgeScene,
+    "--godot",
+    windows.godotPath,
+    "--replays-dir",
+    windows.replaysDir,
+  ];
+
+  for (const client of CLIENT_NAMES) {
+    const config = buildClientConfig({ client, ...windows });
+    assert.equal(config.client, client);
+    assert.ok(config.hint.length > 0);
+    if (client === "codex") {
+      const expectedToml = [
+        "[mcp_servers.godot-agent-play]",
+        'command = "C:\\\\Program Files\\\\nodejs\\\\node.exe"',
+        "args = [",
+        ...expectedArgs.map((arg, index) => `  ${JSON.stringify(arg)}${index === expectedArgs.length - 1 ? "" : ","}`),
+        "]",
+        "",
+      ].join("\n");
+      assert.equal(config.format, "toml");
+      assert.equal(config.text, expectedToml);
+      continue;
+    }
+    assert.equal(config.format, "json");
+    const parsed = JSON.parse(config.text);
+    const key = client === "vscode" ? "servers" : "mcpServers";
+    assert.deepEqual(Object.keys(parsed), [key]);
+    const server = parsed[key][SERVER_KEY];
+    assert.equal(server.command, windows.nodePath);
+    assert.deepEqual(server.args, expectedArgs);
+    const expectsType = ["copilot", "vscode", "claude-code"].includes(client);
+    assert.equal(server.type, expectsType ? "stdio" : undefined);
+    assert.ok(config.text.includes("C:\\\\Games\\\\My Game"));
+  }
+
+  const minimal = buildClientConfig({
+    client: "cursor",
+    projectDir: "/games/demo",
+    bridgeScene: "res://Bridge.tscn",
+    nodePath: "node",
+  });
+  const server = JSON.parse(minimal.text).mcpServers[SERVER_KEY];
+  assert.equal(server.command, "node");
+  assert.deepEqual(server.args, [
+    CLI_PATH,
+    "--project",
+    "/games/demo",
+    "--bridge-scene",
+    "res://Bridge.tscn",
+  ]);
+  assert.equal(server.type, undefined);
+});
+
+test("config command prints the client config to stdout and the target hint to stderr", () => {
+  const binPath = join(PACKAGE_ROOT, "mcp-server", "bin", "godot-agent-play.js");
+  const projectDir = tempDir("gap-config-bin-");
+  const ok = spawnSync(
+    process.execPath,
+    [
+      binPath,
+      "config",
+      "--client",
+      "vscode",
+      "--project",
+      projectDir,
+      "--bridge-scene",
+      "res://Fixture/FixtureBridge.tscn",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(ok.status, 0, ok.stderr);
+  const server = JSON.parse(ok.stdout).servers[SERVER_KEY];
+  assert.equal(server.type, "stdio");
+  assert.equal(server.command, process.execPath);
+  assert.equal(server.args[0], CLI_PATH);
+  assert.equal(server.args[2], projectDir);
+  assert.match(ok.stderr, /\.vscode\/mcp\.json/);
+
+  const codex = spawnSync(
+    process.execPath,
+    [
+      binPath,
+      "config",
+      "--client",
+      "codex",
+      "--project",
+      projectDir,
+      "--bridge-scene",
+      "res://Fixture/FixtureBridge.tscn",
+      "--node",
+      "node",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(codex.status, 0, codex.stderr);
+  assert.match(codex.stdout, /^\[mcp_servers\.godot-agent-play\]\ncommand = "node"\n/);
+  assert.match(codex.stderr, /\.codex\/config\.toml/);
+
+  const failed = spawnSync(
+    process.execPath,
+    [binPath, "config", "--client", "nope", "--bridge-scene", "res://B.tscn"],
+    { encoding: "utf8" },
+  );
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Unknown client 'nope'/);
 });
 
 test("resolveGodotPath prefers environment variables then the platform fallback", () => {
