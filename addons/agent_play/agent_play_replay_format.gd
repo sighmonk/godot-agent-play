@@ -3,14 +3,26 @@ extends RefCounted
 ## Canonical JSON replay format shared by the bridge and the MCP server. A replay stores the seed,
 ## one normalized action JSON object per tick and the raw observation JSON objects for tick 0 plus
 ## every tick, so verification can replay the actions and compare every observation byte-for-byte.
+## schemaVersion 2 adds a metadata object (adapter, protocol, observation schema, manifest hash and
+## optional Godot version); schemaVersion 1 replays remain readable.
 
-const CURRENT_SCHEMA_VERSION := 1
+const CURRENT_SCHEMA_VERSION := 2
+const OLDEST_SCHEMA_VERSION := 1
 const MAX_TICKS := 7200
 const MAX_SAFE_INTEGER := 9007199254740991
+const COMMON_FIELDS := ["schemaVersion", "seed", "ticks", "inputs", "observations"]
+const REQUIRED_METADATA_FIELDS := ["adapter", "protocolVersion", "observationSchemaVersion", "manifestHash"]
+const OPTIONAL_METADATA_FIELDS := ["godotVersion"]
 
 var _json_script = null
 
-func build(seed_value: int, inputs, observations) -> Dictionary:
+func current_schema_version() -> int:
+	return CURRENT_SCHEMA_VERSION
+
+func build(seed_value: int, inputs, observations, metadata) -> Dictionary:
+	var metadata_result := _validate_metadata(metadata)
+	if not bool(metadata_result["ok"]):
+		return metadata_result
 	if inputs.size() > MAX_TICKS:
 		return {"ok": false, "error": "A replay can contain at most %d ticks." % MAX_TICKS}
 	if observations.size() != inputs.size() + 1:
@@ -31,11 +43,23 @@ func build(seed_value: int, inputs, observations) -> Dictionary:
 			return {"ok": false, "error": validation_error}
 	var parts := PackedStringArray()
 	parts.append("{\"schemaVersion\":" + str(CURRENT_SCHEMA_VERSION))
+	parts.append("\"metadata\":" + encode_metadata(metadata_result["metadata"]))
 	parts.append("\"seed\":" + str(seed_value))
 	parts.append("\"ticks\":" + str(inputs.size()))
 	parts.append("\"inputs\":[" + ",".join(PackedStringArray(inputs)) + "]")
 	parts.append("\"observations\":[" + ",".join(PackedStringArray(observations)) + "]")
 	return {"ok": true, "replay": ",".join(parts) + "}"}
+
+func encode_metadata(metadata: Dictionary) -> String:
+	var json = _json()
+	var parts := PackedStringArray()
+	parts.append("\"adapter\":" + json.quote(str(metadata["adapter"])))
+	parts.append("\"protocolVersion\":" + str(int(metadata["protocolVersion"])))
+	parts.append("\"observationSchemaVersion\":" + str(int(metadata["observationSchemaVersion"])))
+	parts.append("\"manifestHash\":" + json.quote(str(metadata["manifestHash"])))
+	if metadata.has("godotVersion"):
+		parts.append("\"godotVersion\":" + json.quote(str(metadata["godotVersion"])))
+	return "{" + ",".join(parts) + "}"
 
 func parse(replay_text: String) -> Dictionary:
 	if typeof(replay_text) != TYPE_STRING or replay_text.strip_edges() == "":
@@ -51,14 +75,33 @@ func parse(replay_text: String) -> Dictionary:
 	if not root.has("schemaVersion") or not json.is_integer_value(root["schemaVersion"]):
 		return {"ok": false, "error": "Replay requires an integer 'schemaVersion'."}
 	var schema_version := int(root["schemaVersion"])
-	if schema_version != CURRENT_SCHEMA_VERSION:
+	if schema_version != CURRENT_SCHEMA_VERSION and schema_version != OLDEST_SCHEMA_VERSION:
 		return {
 			"ok": false,
-			"error": "Unsupported replay schemaVersion %d; expected %d." % [
+			"error": "Unsupported replay schemaVersion %d; expected %d or %d." % [
 				schema_version,
+				OLDEST_SCHEMA_VERSION,
 				CURRENT_SCHEMA_VERSION,
 			],
 		}
+	var allowed_fields := PackedStringArray(COMMON_FIELDS)
+	if schema_version == CURRENT_SCHEMA_VERSION:
+		allowed_fields.append("metadata")
+	for key in root.keys():
+		var key_text := str(key)
+		if not (key_text in allowed_fields):
+			return {"ok": false, "error": "Replay has unknown field '%s'." % key_text}
+	var metadata = null
+	if schema_version == CURRENT_SCHEMA_VERSION:
+		if not root.has("metadata"):
+			return {
+				"ok": false,
+				"error": "Replay schemaVersion %d requires a 'metadata' object." % CURRENT_SCHEMA_VERSION,
+			}
+		var metadata_result := _validate_metadata(root["metadata"])
+		if not bool(metadata_result["ok"]):
+			return metadata_result
+		metadata = metadata_result["metadata"]
 	if (
 		not root.has("seed")
 		or not json.is_integer_value(root["seed"])
@@ -106,10 +149,62 @@ func parse(replay_text: String) -> Dictionary:
 		observations.append(json.encode(item))
 	return {
 		"ok": true,
+		"schemaVersion": schema_version,
+		"metadata": metadata,
 		"seed": seed_value,
 		"inputs": inputs,
 		"observations": observations,
 	}
+
+func _validate_metadata(metadata) -> Dictionary:
+	if typeof(metadata) != TYPE_DICTIONARY:
+		return {"ok": false, "error": "Replay metadata is required and must be a JSON object."}
+	var json = _json()
+	for key in metadata.keys():
+		var key_text := str(key)
+		if not (key_text in REQUIRED_METADATA_FIELDS) and not (key_text in OPTIONAL_METADATA_FIELDS):
+			return {"ok": false, "error": "Replay metadata has unknown field '%s'." % key_text}
+	if (
+		not metadata.has("adapter")
+		or typeof(metadata["adapter"]) != TYPE_STRING
+		or str(metadata["adapter"]).strip_edges() == ""
+	):
+		return {"ok": false, "error": "Replay metadata requires a non-empty string 'adapter'."}
+	if (
+		not metadata.has("protocolVersion")
+		or not json.is_integer_value(metadata["protocolVersion"])
+		or int(metadata["protocolVersion"]) < 1
+	):
+		return {"ok": false, "error": "Replay metadata requires a positive integer 'protocolVersion'."}
+	if (
+		not metadata.has("observationSchemaVersion")
+		or not json.is_integer_value(metadata["observationSchemaVersion"])
+		or int(metadata["observationSchemaVersion"]) < 1
+	):
+		return {
+			"ok": false,
+			"error": "Replay metadata requires a positive integer 'observationSchemaVersion'.",
+		}
+	if (
+		not metadata.has("manifestHash")
+		or typeof(metadata["manifestHash"]) != TYPE_STRING
+		or str(metadata["manifestHash"]).strip_edges() == ""
+	):
+		return {"ok": false, "error": "Replay metadata requires a non-empty string 'manifestHash'."}
+	var normalized := {
+		"adapter": str(metadata["adapter"]),
+		"protocolVersion": int(metadata["protocolVersion"]),
+		"observationSchemaVersion": int(metadata["observationSchemaVersion"]),
+		"manifestHash": str(metadata["manifestHash"]),
+	}
+	if metadata.has("godotVersion"):
+		if (
+			typeof(metadata["godotVersion"]) != TYPE_STRING
+			or str(metadata["godotVersion"]).strip_edges() == ""
+		):
+			return {"ok": false, "error": "Replay metadata 'godotVersion' must be a non-empty string."}
+		normalized["godotVersion"] = str(metadata["godotVersion"])
+	return {"ok": true, "metadata": normalized}
 
 func _validate_object_json(value, label: String) -> String:
 	if typeof(value) != TYPE_STRING or str(value).strip_edges() == "":

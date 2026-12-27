@@ -81,9 +81,10 @@ working Godot 4.3+ executable.
 - **Runtime loading.** GDScript runtime modules must not `preload("res://addons/...")`; load
   sibling modules from `get_script().resource_path.get_base_dir()` so the same files run from the
   package path (no-addon runtime) and from `res://addons/agent_play/` (addon mode).
-- **Versioning.** `protocolVersion` and replay `schemaVersion` are `1`; the observation schema
-  version is owned by the adapter. Bump them only for breaking changes and update the addon/runtime,
-  MCP server, tests and [protocol.md](protocol.md) together.
+- **Versioning.** `protocolVersion` is `1`; replay `schemaVersion` is `2` (`schemaVersion: 1`
+  replays remain readable) and the observation schema version is owned by the adapter. Bump them
+  only for breaking changes and update the addon/runtime, MCP server, tests and
+  [protocol.md](protocol.md) together.
 - **Godot-owned files.** Never edit `*.tscn`, `*.tres`, `project.godot`, `*.import`, `*.cfg` or
   `.godot/` by hand, by patch or by script. Scene and resource changes belong in the Godot editor
   (use an editor MCP tool when one is connected); otherwise stop and give exact editor steps.
@@ -108,14 +109,16 @@ working Godot 4.3+ executable.
 ## Tests
 
 - `Fixture/FixtureSandbox.gd` covers the core rules (canonical JSON, manifest validation, condition
-  parsing/evaluation, replay build/parse) and the reference adapter/harness (seeding,
-  normalization, pause/resume, batch parity, repeated determinism, scenarios, replay verification).
+  parsing/evaluation, replay v2 metadata build/parse and v1 compatibility) and the reference
+  adapter/harness (seeding, normalization, pause/resume, batch parity, repeated determinism,
+  scenarios, replay verification).
 - `mcp-server/test/unit.test.mjs` covers CLI parsing, launch-mode validation, the addon installer,
-  GDScript adapter scaffold generation, client config generation, tool schema generation and strict
-  argument validation.
+  GDScript adapter scaffold generation, client config generation, tool schema generation, replay
+  envelope parsing, `replay-diff` output and strict argument validation.
 - `mcp-server/test/integration.test.mjs` covers the full MCP server <-> Godot bridge flow using the
-  fixture adapter in the default no-addon mode, an installed addon runtime, generated client configs
-  and the generated GDScript adapter scaffold with the bundled runtime.
+  fixture adapter in the default no-addon mode, replay metadata compatibility (v1 and v2) and
+  `replay-diff`, an installed addon runtime, generated client configs and the generated GDScript
+  adapter scaffold with the bundled runtime.
 - Add focused tests for behaviour the change introduces or fixes (including edge cases) in the
   existing test files (`Fixture/FixtureSandbox.gd`, `mcp-server/test/*.test.mjs`). Do not delete,
   skip or loosen a failing test to get green.
