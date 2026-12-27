@@ -43,14 +43,14 @@ jobs:
             nuget-${{ runner.os }}-
 
       - name: Set up Godot (.NET)
-        uses: chickensoft-games/setup-godot@v2.4.3
+        uses: chickensoft-games/setup-godot@v2.5.0
         with:
           version: ${{ env.GODOT_VERSION }}
           use-dotnet: true
           include-templates: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -146,14 +146,14 @@ jobs:
             nuget-${{ runner.os }}-${{ matrix.tfm }}-
 
       - name: Set up Godot (.NET)
-        uses: chickensoft-games/setup-godot@v2.4.3
+        uses: chickensoft-games/setup-godot@v2.5.0
         with:
           version: ${{ matrix.godot }}
           use-dotnet: true
           include-templates: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
 
