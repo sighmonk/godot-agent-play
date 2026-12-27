@@ -105,8 +105,8 @@ godot --headless --path . res://Fixture/FixtureRunner.tscn -- --scenario=first-k
 
 - `Tests/AgentPlay.Tests/` covers the core rules (manifest validation, condition parsing,
   observation, replay format) without Godot.
-- `mcp-server/test/unit.test.mjs` covers CLI parsing, the addon installer, client config generation,
-  tool schema generation and strict argument validation.
+- `mcp-server/test/unit.test.mjs` covers CLI parsing, the addon installer, adapter scaffold
+  generation, client config generation, tool schema generation and strict argument validation.
 - `mcp-server/test/integration.test.mjs` covers the full MCP server <-> Godot bridge flow using the
   fixture and starts the server from generated client configs.
 - `Fixture/FixtureSandbox.cs` covers seeding, normalization, pause/resume, batch parity, repeated
