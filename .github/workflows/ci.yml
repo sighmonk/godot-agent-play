@@ -73,6 +73,9 @@ jobs:
       - name: Run Node unit tests
         run: node --test mcp-server/test/unit.test.mjs
 
+      - name: Smoke-test release artifact
+        run: node mcp-server/scripts/release.mjs smoke
+
       - name: Run MCP integration test
         env:
           GODOT_BIN: godot

@@ -139,6 +139,12 @@ before readiness and the MCP server validates it again before building tools:
 `agent_play_manifest.gd` performs the validation; `agent_play_json.gd` provides the canonical JSON
 encoder shared by the bridge and fixture.
 
+Replays saved with `schemaVersion` 2 record the manifest `name`, `protocolVersion`,
+`observationSchemaVersion` and the SHA-256 of the canonical `to_json()` manifest as `manifestHash`.
+Any manifest change (schemas, metrics, policies, scenarios, descriptions) changes the hash;
+`replay_verify` then rejects older replays with an actionable error before replaying, so re-record
+replays after changing the manifest. `schemaVersion` 1 replays have no metadata and remain readable.
+
 ### Reference manifest
 
 `Fixture/FixtureAdapter.gd` declares:
@@ -174,11 +180,12 @@ The default no-addon runtime always uses the same repository revision as the MCP
 no version skew to manage. If you choose addon mode, pick one distribution method so the addon
 version stays pinned:
 
-- **Installer copy:** copy the addon from a checked-out release of this repository with
-  `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or `godot-agent-play
-  install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an existing copy.
-  Commit the resulting `addons/agent_play/` in your game repository or track it through your
-  dependency mechanism.
+- **Installer copy:** copy the addon from a pinned release artifact or checked-out release of this
+  repository with `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or
+  `godot-agent-play install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an
+  existing copy. Commit the resulting `addons/agent_play/` in your game repository or track it
+  through your dependency mechanism. Download and pinned update commands for tagged releases are in
+  [development.md](development.md#releases-and-versioning).
 - **Submodule/subtree:** add this repository as a git submodule or vendor copy at a pinned
   tag/commit and expose `addons/agent_play` in your project; update the pin deliberately and re-run
   the bridge checks.
@@ -186,7 +193,8 @@ version stays pinned:
 Do not mix an addon version with an incompatible MCP server protocol version: update both from the
 same repository revision and confirm the bridge handshake reports the expected `protocolVersion`
 (currently `1`). After updating, run your sandbox/runner checks and `list_scenarios` + one replay
-save/load through the MCP server.
+save/load through the MCP server. `schemaVersion` 2 replays record the adapter manifest hash;
+`schemaVersion` 1 replays remain readable but carry no metadata to check against the adapter.
 
 ## Scaffolding an adapter
 
@@ -353,16 +361,18 @@ How it runs:
   `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` so they can be replay file names) and, for each scenario,
   runs `reset` with the scenario seed followed by `run_until` with the scenario policy, options,
   condition and `timeoutMs`.
-- Each run's replay is saved to `<replays-dir>/<scenario-id>.json` (the first run when `--repeat`
-  is used).
+- Each run's replay is saved to `<replays-dir>/<scenario-id>.json` as a `schemaVersion` 2 replay
+  (the first run when `--repeat` is used).
 - Without `--update-golden`, it reads `<golden>/<scenario-id>.json`, sends it to `replay_verify` to
-  confirm the golden still reproduces under the current build, and requires the current replay to
-  match the golden exactly (one optional trailing newline on the golden file is ignored). Mismatches
-  report the first differing tick in `firstDifference`; input-only drift reports the differing action
-  JSON at that tick.
+  confirm the golden metadata and observations still match the current adapter and build, and
+  requires the current replay to match the golden content byte-for-byte after ignoring the
+  informational `metadata.godotVersion` (engine builds may differ) and an optional trailing newline
+  on the golden file. Mismatches report the first differing tick in `firstDifference`; input-only
+  drift reports the differing action JSON at that tick.
 - With `--update-golden`, a golden is written only when the scenario reaches its condition and all
-  repeat runs are identical. Unreached or unstable runs leave existing goldens untouched and still
-  fail.
+  repeat runs are identical. The file is the exact replay JSON emitted by the bridge (no trailing
+  newline), matching `save_replay` output byte-for-byte. Unreached or unstable runs leave existing
+  goldens untouched and still fail.
 - Exit code is 0 only when every selected scenario reaches its condition, repeats identically and
   matches its golden replay (or its golden was updated). Argument errors, missing or invalid
   goldens, unreached conditions, non-deterministic runs and bridge failures exit 1.
@@ -412,9 +422,10 @@ How it runs:
   only), `goldenDir`, `replaysDir`, `updateGolden`, `repeat` and `results`.
 - Result fields: `id`, `description`, `policy`, `seed`, `status` (`passed` or `failed`), `reached`,
   `outcome` (`condition`, `halted` or `timeout`), `ticks`, `runs`, `stable`, `replayPath`,
-  `goldenPath`, `golden` (`match`, `mismatch`, `missing`, `invalid`, `updated` or `skipped`),
-  `matches` (`true`, `false` or `null` when not compared), `updated`, `firstDifference` (`null` or
-  `{tick, expected, actual}`), `elapsedMs` (reporting only) and `error`.
+  `goldenPath`, `golden` (`match`, `mismatch`, `missing`, `invalid` when the golden is malformed or
+  its metadata is incompatible with the adapter, `updated` or `skipped`), `matches` (`true`, `false`
+  or `null` when not compared), `updated`, `firstDifference` (`null` or `{tick, expected, actual}`),
+  `elapsedMs` (reporting only) and `error`.
 - Fatal errors (bridge start, manifest, scenario selection) exit 1, print the error to stderr and,
   with `--json`, emit a report with `ok: false`, empty `results` and an `error` string.
 - `--junit` writes `<testsuite name="godot-agent-play" tests=... failures=...>` with one
@@ -473,7 +484,8 @@ godot-agent-play repository's own `Build & Test` and `Compatibility` jobs run
 `Fixture/FixtureSandbox.gd` checks the core rules and reference adapter without the MCP server:
 seeded determinism, action normalization, pause/resume, batch vs single stepping parity, 10 repeated
 runs with identical canonical traces, scenario execution, condition evaluation, manifest
-validation, canonical JSON formatting and replay build/verify:
+validation, canonical JSON formatting and replay build/parse/verify including `schemaVersion` 2
+metadata and `schemaVersion` 1 compatibility:
 
 ```powershell
 godot --headless --path . --script res://Fixture/FixtureSandbox.gd

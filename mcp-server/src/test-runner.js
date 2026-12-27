@@ -134,6 +134,35 @@ function normalizeGoldenText(text) {
   return text;
 }
 
+function comparableReplayContent(text) {
+  try {
+    const root = JSON.parse(text);
+    if (!isPlainObject(root)) {
+      return null;
+    }
+    // metadata.godotVersion is informational and may differ between engine builds.
+    if (
+      isPlainObject(root.metadata) &&
+      Object.prototype.hasOwnProperty.call(root.metadata, "godotVersion")
+    ) {
+      const { godotVersion: _godotVersion, ...metadata } = root.metadata;
+      return JSON.stringify({ ...root, metadata });
+    }
+    return JSON.stringify(root);
+  } catch {
+    return null;
+  }
+}
+
+function replaysEquivalent(expectedText, actualText) {
+  const expected = comparableReplayContent(expectedText);
+  const actual = comparableReplayContent(actualText);
+  if (expected !== null && actual !== null) {
+    return expected === actual;
+  }
+  return normalizeGoldenText(expectedText) === normalizeGoldenText(actualText);
+}
+
 function parseReplayForDiff(text) {
   try {
     const root = JSON.parse(text);
@@ -151,7 +180,7 @@ function parseReplayForDiff(text) {
   }
 }
 
-export function diffReplays(expectedText, actualText) {
+export function diffReplayTexts(expectedText, actualText) {
   if (expectedText === actualText) {
     return null;
   }
@@ -377,7 +406,7 @@ async function runScenario(bridge, scenario, options, now) {
       return finish();
     }
     if (repeatRun.replayText !== firstRun.replayText) {
-      const diff = diffReplays(firstRun.replayText, repeatRun.replayText);
+      const diff = diffReplayTexts(firstRun.replayText, repeatRun.replayText);
       result.stable = false;
       result.firstDifference = diff;
       result.error = diff
@@ -389,7 +418,7 @@ async function runScenario(bridge, scenario, options, now) {
 
   if (options.updateGolden) {
     try {
-      writeFileWithDirectories(goldenPath, `${firstRun.replayText}\n`);
+      writeFileWithDirectories(goldenPath, firstRun.replayText);
       result.golden = "updated";
       result.matches = true;
       result.updated = true;
@@ -438,15 +467,14 @@ async function runScenario(bridge, scenario, options, now) {
         : "Golden replay mismatch.";
     return finish();
   }
-  const normalizedGolden = normalizeGoldenText(goldenText);
-  if (normalizedGolden === firstRun.replayText) {
+  if (replaysEquivalent(goldenText, firstRun.replayText)) {
     result.golden = "match";
     result.matches = true;
     return finish();
   }
   result.golden = "mismatch";
   result.matches = false;
-  result.firstDifference = diffReplays(normalizedGolden, firstRun.replayText);
+  result.firstDifference = diffReplayTexts(goldenText, firstRun.replayText);
   result.error =
     result.firstDifference && Number.isInteger(result.firstDifference.tick)
       ? `Golden replay mismatch: current replay differs from golden at tick ${result.firstDifference.tick}.`

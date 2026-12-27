@@ -19,3 +19,7 @@ trim_trailing_whitespace = false
 [*.gd]
 indent_style = tab
 indent_size = 4
+
+# Golden replays are canonical replay files written byte-for-byte by `godot-agent-play test --update-golden`.
+[Fixture/golden/*.json]
+insert_final_newline = false
