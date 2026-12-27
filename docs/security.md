@@ -38,12 +38,22 @@ authentication layer. To report a vulnerability, follow the private process in
 ## Input limits and stability
 
 - Fixed maximums (`MAX_STEP_TICKS` 1200, `MAX_REPLAY_TICKS` 7200, `run_until` timeout 100..60000 ms)
-  bound a single request. The MCP server also bounds bridge command timeouts and restarts a
-  timed-out bridge.
-- The bridge processes requests serially and ignores nothing silently: errors return a tool error
-  or JSON-RPC error to the client.
-- Unknown tool arguments, invalid types, invalid options and unknown metrics are rejected with
-  messages instead of being coerced.
+  bound a single request. Oversized action arrays, replay envelopes and deeply nested conditions or
+  JSON are rejected with structured errors before per-entry work.
+- Non-finite numbers are rejected in conditions, bridge action/option payloads and replay
+  envelopes, and malformed observation metric values fail condition evaluation with an error instead
+  of causing an unhandled script error. See the error surface table in
+  [protocol.md](protocol.md#error-surfaces).
+- The MCP server also bounds bridge command timeouts: a timed-out bridge is killed and every
+  pending request is rejected; a crashed or malformed bridge exits cleanly, pending requests reject
+  with the process failure, and the next request starts a fresh bridge without a stale exit event
+  disturbing it.
+- The bridge processes requests serially and ignores nothing silently: invalid JSON, non-object
+  requests, invalid commands/fields/types/ranges and adapter validation errors return `ok:false`;
+  blank lines are ignored and malformed game logs interleaved on stdout never break protocol lines.
+- The MCP server maps these failures to JSON-RPC errors (`-32700`, `-32600`, `-32601`, `-32602`,
+  `-32603`) or MCP tool results with `isError: true`; unknown tool arguments, invalid types, invalid
+  options and unknown metrics are rejected with messages instead of being coerced.
 
 ## Secrets and repository hygiene
 
