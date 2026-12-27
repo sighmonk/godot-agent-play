@@ -41,12 +41,15 @@ Startup output:
 
 ```json
 {"ready":true,"protocolVersion":1}
+{"ready":true,"protocolVersion":1,"warnings":[{"code":"adapter_not_pausable","message":"..."}]}
 ```
 
-On startup failure (missing adapter, invalid adapter script, invalid manifest, unsupported engine
-older than 4.3) the bridge writes `{"ready":false,"error":"..."}` and exits with code 1. Requests are
-processed one at a time; a request sent while another is running remains queued. On stdin EOF the
-bridge stops the active run and exits 0.
+The optional `warnings` array is present when the startup determinism audit finds issues (see
+[Determinism audit and verify-replay](#determinism-audit-and-verify-replay)). On startup failure
+(missing adapter, invalid adapter script, invalid manifest, unsupported engine older than 4.3, or
+strict-audit warnings) the bridge writes `{"ready":false,"error":"..."}` and exits with code 1.
+Requests are processed one at a time; a request sent while another is running remains queued. On
+stdin EOF the bridge stops the active run and exits 0.
 
 Request shape:
 
@@ -77,6 +80,7 @@ or a non-object payload is rejected with `id: null`; a JSON object missing a val
 | `run_until` | `condition`, optional `policy`, optional `options` object, optional `timeoutMs` 100..60000 (default 10000), optional `trace` bool | `reached`, `outcome` (`condition`, `halted`, `timeout`), `condition`, `policy`, `ticksRun`, `tick`, `elapsedMs`, `observation`, optional `observations` | Requires an active run; missing policy falls back to the manifest `defaultPolicy` |
 | `replay` | none | `seed`, `ticks`, `replay` string | Requires an active run; `replay` is the JSON replay file text |
 | `replay_verify` | `replay` string | `matches`, `seed`, `ticks`, `observations`, `firstDifference` (`null` or `{tick,expected,actual}`), `observation` | Validates and re-normalizes all inputs before stopping any active run; leaves the run at the replayed state |
+| `audit` | none | `strict` boolean, `warnings` array | Returns the harness determinism audit warnings accumulated so far (`[{code,message}]`, stable order) |
 
 Notes:
 
@@ -90,6 +94,41 @@ Notes:
   then on timeout; the condition is re-evaluated after every step.
 - `replay_verify` normalizes each saved input through the adapter before stopping the current run so
   invalid replay actions do not destroy the active run's state.
+- `audit` warnings use the same `{code,message}` entries as the ready handshake and include startup
+  checks plus runtime heuristics collected so far; codes and fixes are listed in
+  [docs/adapting.md](adapting.md#determinism-audit).
+
+## Determinism audit and verify-replay
+
+The harness audits the adapter subtree at startup and samples runtime heuristics; the bridge runs
+the audit before readiness. Audit warnings are advisory by default, deterministic and sorted
+(siblings traversed by node name, paths relative to the adapter, deduplicated first-seen order).
+Warning codes: `adapter_not_pausable`, `always_process_mode`, `process_gameplay`, `time_scale`,
+`physics_ticks_override`, `fixed_fps_mismatch`, `fixed_fps_invalid`, `fixed_fps_ignored`,
+`observe_not_pure` and `state_changed_while_paused`. See
+[docs/adapting.md](adapting.md#determinism-audit) for triggers and fixes.
+
+- **Strict mode:** `AGENT_PLAY_STRICT_AUDIT=1` (or the server/CLI `--strict-audit` flag, which sets
+  that environment variable for the bridge) makes the bridge refuse to start with
+  `{"ready":false,"error":"Determinism audit failed in strict mode: ..."}` and exit code 1 when
+  startup warnings exist; `verify-replay --strict-audit` also fails (exit 1) on runtime warnings.
+- **MCP server:** startup audit warnings from the ready handshake are printed to stderr as
+  `[godot-agent-play] audit warning [code]: message`; clean adapters keep stderr empty.
+- **CLI `verify-replay <name|path> --repeat N [--realtime]`:** resets and replays a saved replay `N`
+  times through `replay_verify` (default 1, max 1000), reports the first divergence/mismatch, and
+  then reads the `audit` command warnings. The default fast mode adds `--fixed-fps 60` to the Godot
+  arguments unless a fixed FPS was already passed via `--godot-arg`; `--realtime` leaves Godot in
+  real-time 60 Hz physics pacing. Both modes must produce the same replay bytes. Exit codes are
+  deterministic for CI: `0` pass, `1` usage/file/bridge/strict-audit error, `2` mismatch/divergence.
+  Output lines are `PASS verify-replay <file> seed=<seed> ticks=<ticks> repeats=<N> mode=<fast|realtime>`
+  and, on mismatch, `FAIL verify-replay <file> repeat=<i>/<N> mode=<mode> mismatch at tick <t>`
+  followed by `expected:`/`actual:` JSON. Run both modes in CI (for example `--repeat 10` fast and
+  `--repeat 1 --realtime` on a short replay) to catch run-dependent divergence.
+
+The ordering contract behind these checks (resolve competing hits at `SceneTree.PhysicsFrame`, sort
+candidates by stable keys, seeded RNG only, no `_process`/delta gameplay, fixed tick, canonical JSON
+from a pure `observe`) is listed in the deterministic ordering checklist in
+[docs/adapting.md](adapting.md#deterministic-ordering-checklist).
 
 ## MCP tools
 
@@ -188,6 +227,8 @@ stalls cannot make a run unbounded.
 - **`protocolVersion`** is shared by the bridge ready handshake, the manifest and the MCP server.
   The bridge and MCP server both reject a mismatch instead of guessing. Bump it for breaking
   changes to the line protocol, manifest fields, condition grammar or replay envelope semantics.
+  Additive fields and commands (the optional ready `warnings` array and the `audit` command) stay
+  compatible within version `1`.
 - **`observationSchemaVersion`** belongs to the adapter: bump it whenever observation fields change
   and update scenario/condition expectations with it.
 - **Replay `schemaVersion`** versions the replay envelope. `agent_play_replay_format.gd` rejects

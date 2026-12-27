@@ -30,8 +30,14 @@ The in-engine runtime is GDScript (Godot 4.3+) and ships in **two launch modes f
   the adapter manifest.
 - **Deterministic replay format** (`schemaVersion: 1`): seed, normalized per-tick actions and the
   canonical observation trace for every tick; `load_replay` replays and compares byte-for-byte.
+- **Determinism guardrails**: the harness/bridge audits the adapter subtree at startup (process
+  modes, `Engine.time_scale`, fixed FPS and physics ticks, `_process` gameplay, impure `observe` and
+  paused-state mutation heuristics), supports strict mode (`--strict-audit` /
+  `AGENT_PLAY_STRICT_AUDIT=1`), and ships `godot-agent-play verify-replay <name|path> --repeat N
+  [--realtime]` for repeated fast/real-time replay stress checks in CI.
 - **Reference fixture** (`Fixture/`): a tiny deterministic arena with movement, attack, pause,
-  policies, scenarios and a headless sandbox that exercises the full contract.
+  policies, scenarios, deliberate audit-trap fixtures and a headless sandbox that exercises the
+  full contract.
 
 Live windowed checks (screenshots, mouse/keyboard UI input) are intentionally out of scope. Use a
 runtime MCP such as `godot-mcp-runtime` for visual checks and this tool for deterministic simulation
@@ -107,7 +113,9 @@ configuration for your own game:
 common Windows console path and `godot` on `PATH` are tried in order. `--godot-arg <arg>` (repeatable,
 also `--godot-arg=<arg>`) inserts extra engine arguments before the bridge, for example
 `--godot-arg=--fixed-fps --godot-arg=60` when the game also ticks timers or gameplay logic in
-`_Process` and needs a fixed process step for deterministic replays.
+`_Process` and needs a fixed process step for deterministic replays. `--strict-audit` (or
+`AGENT_PLAY_STRICT_AUDIT=1`) makes the bridge refuse to start when the determinism audit reports
+warnings.
 
 The MCP server is not published to npm yet; run it from a checkout or a release artifact once one is
 published. Copy-paste configs for VS Code Copilot, Claude Code, Claude Desktop, Codex CLI, Cursor,
@@ -187,6 +195,25 @@ replay format and versioning.
 - Actions are canonicalized by the adapter before they enter the replay, and observations are
   compared as canonical strings, so non-deterministic formatting or ordering shows up as a replay
   difference.
+- The harness/bridge determinism audit reports sorted warnings for misconfigured adapter subtrees
+  (`PROCESS_MODE_ALWAYS`, non-`Pausable` adapter, `_process` gameplay without a fixed step,
+  suspicious `Engine.time_scale`/physics rate/fixed FPS, impure `observe`, state changes while
+  paused). The MCP server prints startup warnings to stderr; `--strict-audit` or
+  `AGENT_PLAY_STRICT_AUDIT=1` turns warnings into a bridge startup failure. See
+  [docs/adapting.md](docs/adapting.md#determinism-audit) for the codes, fixes and the deterministic
+  ordering checklist.
+- Stress-check a saved replay from the CLI or CI:
+
+  ```powershell
+  node mcp-server/bin/godot-agent-play.js verify-replay first-kill --project C:\path\to\game --adapter res://AgentPlay/GameAdapter.gd --repeat 10
+  node mcp-server/bin/godot-agent-play.js verify-replay C:\path\to\game\.agent-play\replays\first-kill.json --project C:\path\to\game --adapter res://AgentPlay/GameAdapter.gd --realtime
+  ```
+
+  Default fast mode adds `--fixed-fps 60`; `--realtime` uses real-time 60 Hz physics pacing. Both
+  must reproduce the saved bytes; exit codes are `0` pass, `1` usage/IO/bridge/strict-audit error
+  and `2` mismatch (reported as `FAIL verify-replay ...` with the first differing tick, expected
+  and actual JSON). See [docs/adapting.md](docs/adapting.md#replay-stability-check) and
+  [docs/protocol.md](docs/protocol.md#determinism-audit-and-verify-replay).
 
 ## Development
 
