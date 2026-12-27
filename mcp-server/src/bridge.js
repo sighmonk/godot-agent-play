@@ -14,6 +14,21 @@ const PACKAGE_BRIDGE_MAIN = fileURLToPath(
   new URL("../../addons/agent_play/agent_play_bridge_main.gd", import.meta.url),
 );
 
+export function parseFixedFps(godotArgs) {
+  for (let i = 0; i < godotArgs.length; i++) {
+    const arg = godotArgs[i];
+    if (arg === "--fixed-fps") {
+      const value = godotArgs[i + 1];
+      return value !== undefined && /^\d+$/.test(value) ? Number(value) : 0;
+    }
+    if (arg.startsWith("--fixed-fps=")) {
+      const value = arg.slice("--fixed-fps=".length);
+      return /^\d+$/.test(value) ? Number(value) : 0;
+    }
+  }
+  return null;
+}
+
 /**
  * Client for the Godot headless bridge process. Godot runs the runtime launcher (no-addon by
  * default, or the addon launcher pinned with --runtime) or an authored bridge scene, and speaks
@@ -29,6 +44,8 @@ export class AgentPlayBridge {
     this.runtimePath = options.runtimePath ?? "";
     this.godotArgs = Array.isArray(options.godotArgs) ? options.godotArgs.slice() : [];
     this.verbose = Boolean(options.verbose);
+    this.strictAudit = Boolean(options.strictAudit);
+    this.auditWarnings = [];
     this.child = null;
     this.ready = null;
     this.closing = false;
@@ -92,9 +109,22 @@ export class AgentPlayBridge {
     return args;
   }
 
+  buildEnvironment() {
+    const env = { ...process.env };
+    if (this.strictAudit) {
+      env.AGENT_PLAY_STRICT_AUDIT = "1";
+    }
+    const fixedFps = parseFixedFps(this.godotArgs);
+    if (fixedFps !== null) {
+      env.AGENT_PLAY_FIXED_FPS = String(fixedFps);
+    }
+    return env;
+  }
+
   spawnBridge() {
     this.closing = false;
     this.outputTail = [];
+    this.auditWarnings = [];
     let godotArgs;
     try {
       godotArgs = this.buildGodotArgs();
@@ -105,6 +135,7 @@ export class AgentPlayBridge {
     }
     const child = spawn(this.godotPath, godotArgs, {
       cwd: this.projectDir,
+      env: this.buildEnvironment(),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -165,6 +196,15 @@ export class AgentPlayBridge {
         );
         this.kill();
         return;
+      }
+      if (Array.isArray(message.warnings)) {
+        this.auditWarnings = message.warnings;
+        for (const warning of message.warnings) {
+          const code = warning && typeof warning.code === "string" ? warning.code : "warning";
+          const text =
+            warning && typeof warning.message === "string" ? warning.message : JSON.stringify(warning);
+          process.stderr.write(`[godot-agent-play] audit warning [${code}]: ${text}\n`);
+        }
       }
       clearTimeout(this.readyTimer);
       this.readyResolve?.();

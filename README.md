@@ -57,6 +57,11 @@ replay format and local MCP server are generic and work the same for every game.
   schema.
 - **Scenario batch runner** — `godot-agent-play test` runs manifest scenarios over one bridge and
   checks checked-in golden replays, with `--repeat`, `--update-golden`, JSON and JUnit reports.
+- **Determinism guardrails** — the harness/bridge audits the adapter subtree at startup (process
+  modes, `Engine.time_scale`, fixed FPS and physics ticks, `_process` gameplay, impure `observe`
+  and paused-state mutation heuristics), supports strict mode (`--strict-audit` /
+  `AGENT_PLAY_STRICT_AUDIT=1`), and ships `godot-agent-play verify-replay <name|path> --repeat N
+  [--realtime]` for repeated fast/real-time replay stress checks in CI.
 - **Two launch modes, one code base** — default no-addon runtime launched with `--script`, or an
   optional `addons/agent_play/` copy (or an editor-authored bridge scene).
 
@@ -112,6 +117,15 @@ unreached conditions; use `--update-golden` to refresh goldens for reached scena
 [scenario regression in CI](docs/adapting.md#scenario-regression-in-ci) for options, the result
 schema and a GitHub Actions recipe.
 
+Misconfigured adapter subtrees are flagged by the determinism audit (sorted warnings in the bridge
+ready handshake, stderr warnings in the MCP server, and `--strict-audit` /
+`AGENT_PLAY_STRICT_AUDIT=1` to fail startup); see the audit warning codes and the deterministic
+ordering checklist in [docs/adapting.md](docs/adapting.md#determinism-audit). Stress-check a saved
+replay repeatedly with `node mcp-server/bin/godot-agent-play.js verify-replay <name|path> --repeat 10`
+(fast mode adds `--fixed-fps 60`; add `--realtime` for real-time 60 Hz physics pacing; exit codes
+`0` pass, `1` error, `2` mismatch); see
+[replay stability check](docs/adapting.md#replay-stability-check).
+
 ## Releases
 
 Pin a tagged release (SemVer) instead of tracking `main`. Download `godot-agent-play-vX.Y.Z.zip` from
@@ -136,9 +150,9 @@ relates to `protocolVersion`, replay `schemaVersion` (currently `2`; `1` is stil
 
 | I want to… | Read |
 | --- | --- |
-| Adapt my game: adapter contract, manifest, policies, determinism | [docs/adapting.md](docs/adapting.md) |
+| Adapt my game: adapter contract, manifest, policies, determinism audit and ordering checklist | [docs/adapting.md](docs/adapting.md) |
 | Connect VS Code Copilot, Claude, Codex, Cursor, Windsurf, Cline and more | [docs/clients.md](docs/clients.md) |
-| Understand the bridge protocol, conditions, replays, replay diffs, limits and versioning | [docs/protocol.md](docs/protocol.md) |
+| Understand the bridge protocol, conditions, replays, replay diffs, audit, verify-replay, limits and versioning | [docs/protocol.md](docs/protocol.md) |
 | Run manifest scenarios and check golden replays in CI | [Scenario regression in CI](docs/adapting.md#scenario-regression-in-ci) |
 | Pin, update or cut a tagged release; version bump checklist | [Releases and versioning](docs/development.md#releases-and-versioning) |
 | See the demo media and how it was captured | [docs/media/README.md](docs/media/README.md) |
