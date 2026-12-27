@@ -492,7 +492,8 @@ The reference fixture is the smallest complete adapter. A real game follows the 
    `FixtureAdapter.gd`); replay verification compares observation strings byte-for-byte.
 6. **Verify end to end.** Run the sandbox/runner, then `list_scenarios`, `run_until` for each
    scenario, `save_replay` + `load_replay` (`matches: true`, `firstDifference: null`) and repeated
-   runs with identical traces.
+   runs with identical traces; `godot-agent-play test` covers all manifest scenarios and golden
+   replays in one command.
 
 ## Checklist for a new adapter
 
@@ -525,6 +526,8 @@ The reference fixture is the smallest complete adapter. A real game follows the 
       `.agent-play/` is in `.gitignore`.
 - [ ] `list_scenarios`, `run_until` for each scenario, `save_replay` + `load_replay` (`matches:
       true`, `firstDifference: null`) and `verify-replay --repeat 10` (fast and `--realtime`) pass.
+- [ ] `godot-agent-play test --project <game> --adapter res://... --golden <golden-dir>` passes
+      against committed goldens, and `--update-golden` refreshes them only for reached scenarios.
 
 ## Headless runner
 
@@ -550,6 +553,166 @@ with `DONE` (seed, ticks, policy, reach status) and exits 0, or prints `FAIL <me
 (including when a condition is not reached within the tick budget). It also prints determinism audit
 warnings as `AUDIT <code>: <message>` lines; with `AGENT_PLAY_STRICT_AUDIT=1` it fails when any
 warning is present.
+
+## Scenario regression in CI
+
+`godot-agent-play test` runs every (or selected) manifest scenario over one headless bridge process
+and checks the resulting replays against checked-in golden replays. It needs only Node.js 22+ and a
+Godot 4.3+ executable; it uses the default no-addon runtime (`--adapter`) or the same addon options
+as the MCP server (`--runtime` with `--adapter`, or `--bridge-scene`).
+
+```powershell
+# verify the checked-in fixture goldens
+node mcp-server/bin/godot-agent-play.js test --project . --adapter res://Fixture/FixtureAdapter.gd --golden Fixture/golden
+
+# JSON report and JUnit XML for CI
+node mcp-server/bin/godot-agent-play.js test --project . --adapter res://Fixture/FixtureAdapter.gd --golden Fixture/golden --json --junit test-results/agent-play.xml
+
+# select scenarios and check repeatability (ids from the manifest scenarios array, comma-separated for several)
+node mcp-server/bin/godot-agent-play.js test --project C:\path\to\your\game --adapter res://AgentPlay/GameAdapter.gd --scenarios idle-2s --golden C:\path\to\your\game\tests\golden --repeat 2
+
+# write or update goldens after an intended gameplay change
+node mcp-server/bin/godot-agent-play.js test --project C:\path\to\your\game --adapter res://AgentPlay/GameAdapter.gd --golden C:\path\to\your\game\tests\golden --update-golden
+```
+
+| Option | Description |
+| --- | --- |
+| `--project <dir>` | Godot project directory (default: current directory). |
+| `--adapter <res://...>` | Adapter script; default no-addon runtime (`AGENT_PLAY_ADAPTER`). |
+| `--runtime <res://...>` | Optional project addon launcher with `--adapter` (`AGENT_PLAY_RUNTIME`). |
+| `--bridge-scene <res://...>` | Editor-authored bridge scene; mutually exclusive with `--adapter` (`AGENT_PLAY_BRIDGE_SCENE`). |
+| `--scenarios <list>` | `all` (default, manifest order) or comma-separated scenario ids run in the order given. |
+| `--golden <dir>` | Directory with `<scenario-id>.json` golden replays (default `<project>/.agent-play/golden`). |
+| `--update-golden` | Write/update a golden for every selected scenario that reaches its condition. |
+| `--replays-dir <dir>` | Directory for current run replays (`AGENT_PLAY_REPLAYS_DIR`; default `<project>/.agent-play/replays`). |
+| `--repeat <n>` | Run each scenario `n` times (1..100, default 1) and require byte-identical replays. |
+| `--json` | Print the result report as JSON to stdout instead of human-readable lines. |
+| `--junit <file>` | Write a JUnit XML report to `<file>` (parent directories are created). |
+| `--godot <path>`, `--godot-arg <arg>` | Same Godot discovery and extra engine arguments as the MCP server. |
+
+How it runs:
+
+- It starts one bridge process, requests `manifest`, selects scenarios (ids must match
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` so they can be replay file names) and, for each scenario,
+  runs `reset` with the scenario seed followed by `run_until` with the scenario policy, options,
+  condition and `timeoutMs`.
+- Each run's replay is saved to `<replays-dir>/<scenario-id>.json` as a `schemaVersion` 2 replay
+  (the first run when `--repeat` is used).
+- Without `--update-golden`, it reads `<golden>/<scenario-id>.json`, sends it to `replay_verify` to
+  confirm the golden metadata and observations still match the current adapter and build, and
+  requires the current replay to match the golden content byte-for-byte after ignoring the
+  informational `metadata.godotVersion` (engine builds may differ) and an optional trailing newline
+  on the golden file. Mismatches report the first differing tick in `firstDifference`; input-only
+  drift reports the differing action JSON at that tick.
+- With `--update-golden`, a golden is written only when the scenario reaches its condition and all
+  repeat runs are identical. The file is the exact replay JSON emitted by the bridge (no trailing
+  newline), matching `save_replay` output byte-for-byte. Unreached or unstable runs leave existing
+  goldens untouched and still fail.
+- Exit code is 0 only when every selected scenario reaches its condition, repeats identically and
+  matches its golden replay (or its golden was updated). Argument errors, missing or invalid
+  goldens, unreached conditions, non-deterministic runs and bridge failures exit 1.
+- Scenarios run sequentially over the single bridge process; there is no parallel mode so adapter
+  state stays deterministic.
+
+`--json` prints this report (`results` trimmed to one entry here):
+
+```json
+{
+  "command": "test",
+  "ok": true,
+  "total": 2,
+  "passed": 2,
+  "failed": 0,
+  "elapsedMs": 2345,
+  "goldenDir": "/abs/path/Fixture/golden",
+  "replaysDir": "/abs/path/.agent-play/replays",
+  "updateGolden": false,
+  "repeat": 1,
+  "results": [
+    {
+      "id": "idle-2s",
+      "description": "Stand still for two simulated seconds.",
+      "policy": "idle",
+      "seed": 24301,
+      "status": "passed",
+      "reached": true,
+      "outcome": "condition",
+      "ticks": 120,
+      "runs": 1,
+      "stable": true,
+      "replayPath": "/abs/path/.agent-play/replays/idle-2s.json",
+      "goldenPath": "/abs/path/Fixture/golden/idle-2s.json",
+      "golden": "match",
+      "matches": true,
+      "updated": false,
+      "firstDifference": null,
+      "elapsedMs": 850,
+      "error": null
+    }
+  ]
+}
+```
+
+- Top-level fields: `command` (`"test"`), `ok`, `total`, `passed`, `failed`, `elapsedMs` (reporting
+  only), `goldenDir`, `replaysDir`, `updateGolden`, `repeat` and `results`.
+- Result fields: `id`, `description`, `policy`, `seed`, `status` (`passed` or `failed`), `reached`,
+  `outcome` (`condition`, `halted` or `timeout`), `ticks`, `runs`, `stable`, `replayPath`,
+  `goldenPath`, `golden` (`match`, `mismatch`, `missing`, `invalid` when the golden is malformed or
+  its metadata is incompatible with the adapter, `updated` or `skipped`), `matches` (`true`, `false`
+  or `null` when not compared), `updated`, `firstDifference` (`null` or `{tick, expected, actual}`),
+  `elapsedMs` (reporting only) and `error`.
+- Fatal errors (bridge start, manifest, scenario selection) exit 1, print the error to stderr and,
+  with `--json`, emit a report with `ok: false`, empty `results` and an `error` string.
+- `--junit` writes `<testsuite name="godot-agent-play" tests=... failures=...>` with one
+  `<testcase>` per selected scenario; failures include a `<failure message="...">` with
+  reached/outcome/ticks, paths and the first difference.
+
+Consumer GitHub Actions recipe (adjust `--adapter` and `--golden`; on Windows runners pass
+`--godot <console.exe>` or set `GODOT_BIN`):
+
+```yaml
+name: Agent play scenarios
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  agent-play:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out game
+        uses: actions/checkout@v7
+
+      - name: Set up Godot
+        uses: chickensoft-games/setup-godot@v2.5.0
+        with:
+          version: "4.8.0"
+          use-dotnet: false
+          include-templates: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Import Godot project
+        run: godot --headless --path . --import
+
+      - name: Check out godot-agent-play
+        uses: actions/checkout@v7
+        with:
+          repository: sighmonk/godot-agent-play
+          path: .agent-play-tool
+
+      - name: Run scenarios against golden replays
+        run: node .agent-play-tool/mcp-server/bin/godot-agent-play.js test --project . --adapter res://AgentPlay/GameAdapter.gd --golden tests/golden --junit test-results/agent-play.xml
+```
+
+Generate and commit the golden files locally with `--update-golden` before enabling the check; the
+command runs one bridge process sequentially, so it is safe to run next to other CI jobs. The
+godot-agent-play repository's own `Build & Test` and `Compatibility` jobs run
+`node mcp-server/bin/godot-agent-play.js test --project . --adapter res://Fixture/FixtureAdapter.gd --golden Fixture/golden`.
 
 ## Fixture sandbox
 
