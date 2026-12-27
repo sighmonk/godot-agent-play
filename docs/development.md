@@ -176,8 +176,9 @@ node mcp-server/scripts/release.mjs smoke --tag v0.1.0
 
 The smoke check extracts the zip into a temporary directory, validates the archive layout and
 required files, runs the extracted CLI with `--version`, then runs `install-addon` against a temporary
-Godot project (including overwrite refusal and `--force` reinstall). It needs Node.js only, not
-Godot. The same check runs inside the Node unit tests and in the `Build & Test` CI job.
+Godot project (including overwrite refusal and `--force` reinstall) and validates the installed
+`agent_play_install.json` manifest against the release version. It needs Node.js only, not Godot. The
+same check runs inside the Node unit tests and in the `Build & Test` CI job.
 
 ### Cutting a release
 
@@ -225,9 +226,9 @@ node "$HOME/tools/godot-agent-play-vX.Y.Z/mcp-server/bin/godot-agent-play.js" in
 
 Point the MCP client config at the extracted `mcp-server/bin/godot-agent-play.js` (see
 [clients.md](clients.md)). To update, download the new tag into a new folder, point the client at the
-new path and rerun `install-addon <project> --force` if you installed the addon; projects using the
-default no-addon runtime need only the client path update. Each release also attaches the npm
-tarball and `SHA256SUMS.txt` for checksum pinning.
+new path and run `update-addon <project>` from that new release (or `install-addon <project> --force`)
+if you installed the addon; projects using the default no-addon runtime need only the client path
+update. Each release also attaches the npm tarball and `SHA256SUMS.txt` for checksum pinning.
 
 ## Git workflow and GitHub rules
 

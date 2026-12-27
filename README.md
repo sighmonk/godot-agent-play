@@ -81,7 +81,9 @@ node mcp-server/bin/godot-agent-play.js --project . --adapter res://Fixture/Fixt
 The demo drives the reference fixture over MCP and verifies a replay byte-for-byte. The last command
 starts the MCP stdio server and waits for JSON-RPC input. Ready-to-paste configs for VS Code Copilot,
 Claude Code, Claude Desktop, Codex CLI, Cursor, Windsurf, Cline and generic stdio clients are in
-[docs/clients.md](docs/clients.md).
+[docs/clients.md](docs/clients.md). The CLI is not published to the npm registry yet
+([#9](https://github.com/sighmonk/godot-agent-play/issues/9)); run it from this checkout or a pinned
+release archive (see [Releases](#releases)).
 
 ## Use it with your game
 
@@ -96,9 +98,27 @@ node mcp-server/bin/godot-agent-play.js --project C:\path\to\your\game --adapter
 node mcp-server/bin/godot-agent-play.js config --client copilot --project C:\path\to\your\game --adapter res://AgentPlay/MyGameAdapter.gd
 ```
 
+`init` wraps the same scaffold and also writes the client snippet, the exact Godot editor steps
+for a bridge scene and the `.agent-play/` gitignore entry. Check a setup with `doctor` (Node.js and
+Godot versions, project/target files, addon manifest and checksums, a real bridge handshake and
+manifest, replay directory, git-ignore and export warnings) and keep an installed addon pinned with
+`update-addon`:
+
+```powershell
+node mcp-server/bin/godot-agent-play.js init --project C:\path\to\your\game --client copilot
+node mcp-server/bin/godot-agent-play.js doctor --project C:\path\to\your\game --adapter res://AgentPlay/MyGameAdapter.gd
+node mcp-server/bin/godot-agent-play.js update-addon C:\path\to\your\game --check
+```
+
+`doctor` exits non-zero on failures with concrete fixes; `init` supports `--force` and
+`update-addon` supports `--check` and `--dry-run`. All three accept `--json`; the output contract,
+offline version rules and bridge-scene editor steps are in
+[docs/adapting.md](docs/adapting.md#doctor-diagnostics), and client snippet destinations are in
+[docs/clients.md](docs/clients.md).
+
 `--godot <path>` selects the Godot executable and repeatable `--godot-arg` forwards extra engine
 flags (for example `--godot-arg=--fixed-fps --godot-arg=60` when gameplay also ticks in `_process`).
-To pin the runtime inside the project, run `install-addon` and pass
+To pin the runtime inside the project, run `install-addon` (and later `update-addon`) and pass
 `--runtime res://addons/agent_play/agent_play_bridge_main.gd`, or author a bridge scene in the Godot
 editor and use `--bridge-scene`.
 
@@ -128,8 +148,9 @@ node C:\tools\godot-agent-play-vX.Y.Z\mcp-server\bin\godot-agent-play.js install
 ```
 
 To update, unzip the new `vX.Y.Z` release into a new folder, point the client at its
-`mcp-server/bin/godot-agent-play.js` and rerun `install-addon <project> --force` if you installed the
-addon. Each release also attaches the npm tarball and `SHA256SUMS.txt`. See
+`mcp-server/bin/godot-agent-play.js` and run `update-addon <project>` (or
+`install-addon <project> --force`) if you installed the addon. Each release also attaches the npm
+tarball and `SHA256SUMS.txt`. See
 [Releases and versioning](docs/development.md#releases-and-versioning) for the version bump checklist
 and release steps, and [protocol versioning](docs/protocol.md#versioning) for how package SemVer
 relates to `protocolVersion`, replay `schemaVersion` (currently `2`; `1` is still readable) and
