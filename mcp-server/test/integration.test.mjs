@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -110,6 +110,101 @@ function startMcpProcess(command, commandArgs, cwd) {
   }
 
   return { child, request, notify, close, stderr: () => stderr };
+}
+
+function startBridgeProcess(command, commandArgs, cwd) {
+  const child = spawn(command, commandArgs, {
+    cwd,
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  let buffer = "";
+  let stderr = "";
+  let exited = null;
+  const messages = [];
+  const waiters = [];
+  const exitPromise = new Promise((resolve) => {
+    child.once("exit", (code, signal) => {
+      exited = { code, signal };
+      for (const waiter of waiters.splice(0)) {
+        clearTimeout(waiter.timer);
+        waiter.reject(
+          new Error(`Bridge exited (code=${code}, signal=${signal}) before response: ${stderr.trim()}`),
+        );
+      }
+      resolve(exited);
+    });
+  });
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    buffer += chunk;
+    while (true) {
+      const newline = buffer.indexOf("\n");
+      if (newline < 0) {
+        break;
+      }
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (!line.startsWith("@agent-play ")) {
+        continue;
+      }
+      let message;
+      try {
+        message = JSON.parse(line.slice("@agent-play ".length));
+      } catch {
+        continue;
+      }
+      messages.push(message);
+      for (const waiter of [...waiters]) {
+        if (waiter.predicate(message)) {
+          waiters.splice(waiters.indexOf(waiter), 1);
+          clearTimeout(waiter.timer);
+          waiter.resolve(message);
+        }
+      }
+    }
+  });
+
+  function waitFor(predicate, timeoutMs = 30000) {
+    const existing = messages.find(predicate);
+    if (existing) {
+      return Promise.resolve(existing);
+    }
+    if (exited) {
+      return Promise.reject(
+        new Error(`Bridge exited (code=${exited.code}, signal=${exited.signal}): ${stderr.trim()}`),
+      );
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = { predicate, resolve, reject, timer: null };
+      waiter.timer = setTimeout(() => {
+        waiters.splice(waiters.indexOf(waiter), 1);
+        reject(new Error(`Timed out waiting for bridge message. stderr: ${stderr.trim()}`));
+      }, timeoutMs);
+      waiter.timer.unref?.();
+      waiters.push(waiter);
+    });
+  }
+
+  function send(message) {
+    child.stdin.write(`${JSON.stringify(message)}\n`);
+  }
+
+  async function close() {
+    child.stdin.end();
+    const timer = setTimeout(() => {
+      child.kill();
+    }, 5000);
+    timer.unref?.();
+    await exitPromise;
+    clearTimeout(timer);
+  }
+
+  return { send, waitFor, close, stderr: () => stderr };
 }
 
 async function callTool(client, name, args = {}) {
@@ -429,5 +524,149 @@ test("documented MCP client configs start the server and list seven tools", { ti
     } finally {
       await mcpClient.close();
     }
+  }
+});
+
+test("generated adapter scaffold builds and passes the bridge handshake", { timeout: 240000 }, async () => {
+  const projectDir = tempDir("gap-scaffold-smoke-");
+  const projectName = "ScaffoldSmoke";
+  const adapterName = "SmokeAdapter";
+  writeFileSync(
+    join(projectDir, "project.godot"),
+    [
+      "config_version=5",
+      "",
+      "[application]",
+      "",
+      `config/name="${projectName}"`,
+      "",
+      "[dotnet]",
+      "",
+      `project/assembly_name="${projectName}"`,
+      "",
+    ].join("\n"),
+  );
+  const rootProject = readFileSync(join(PACKAGE_ROOT, "Godot.AgentPlay.csproj"), "utf8");
+  const sdkVersion = /Sdk="Godot\.NET\.Sdk\/([^"]+)"/.exec(rootProject)?.[1];
+  const targetFramework = /<TargetFramework>([^<]+)<\/TargetFramework>/.exec(rootProject)?.[1];
+  assert.ok(sdkVersion, "Godot.AgentPlay.csproj must pin Godot.NET.Sdk");
+  assert.ok(targetFramework, "Godot.AgentPlay.csproj must declare TargetFramework");
+  writeFileSync(
+    join(projectDir, `${projectName}.csproj`),
+    [
+      `<Project Sdk="Godot.NET.Sdk/${sdkVersion}">`,
+      "  <PropertyGroup>",
+      `    <TargetFramework>${targetFramework}</TargetFramework>`,
+      "    <EnableDynamicLoading>true</EnableDynamicLoading>",
+      "    <Nullable>enable</Nullable>",
+      `    <RootNamespace>${projectName}</RootNamespace>`,
+      `    <AssemblyName>${projectName}</AssemblyName>`,
+      "  </PropertyGroup>",
+      "</Project>",
+      "",
+    ].join("\n"),
+  );
+
+  const binPath = fileURLToPath(new URL("../bin/godot-agent-play.js", import.meta.url));
+  const install = spawnSync(process.execPath, [binPath, "install-addon", projectDir], {
+    cwd: PACKAGE_ROOT,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.equal(install.status, 0, install.stderr);
+  const scaffold = spawnSync(
+    process.execPath,
+    [binPath, "init-adapter", projectDir, "--name", adapterName],
+    { cwd: PACKAGE_ROOT, encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(scaffold.status, 0, scaffold.stderr);
+  assert.match(scaffold.stdout, new RegExp(`Created ${adapterName} adapter scaffold`));
+  assert.ok(existsSync(join(projectDir, "AgentPlay", `${adapterName}.cs`)));
+
+  const build = spawnSync(
+    "dotnet",
+    ["build", `${projectName}.csproj`, "--nologo", "-v", "minimal"],
+    { cwd: projectDir, encoding: "utf8", windowsHide: true, timeout: 180000 },
+  );
+  assert.equal(build.status, 0, `${build.stdout}\n${build.stderr}`);
+
+  writeFileSync(
+    join(projectDir, "smoke_bridge.gd"),
+    [
+      "extends SceneTree",
+      "",
+      "func _initialize() -> void:",
+      "\tvar bridge := Node.new()",
+      '\tbridge.name = "Bridge"',
+      '\tbridge.set_script(load("res://addons/agent_play/Godot/AgentPlayBridge.cs"))',
+      "\tvar adapter := Node.new()",
+      '\tadapter.name = "Adapter"',
+      `\tadapter.set_script(load("res://AgentPlay/${adapterName}.cs"))`,
+      "\tbridge.add_child(adapter)",
+      "\troot.add_child(bridge)",
+      "",
+    ].join("\n"),
+  );
+
+  const bridge = startBridgeProcess(
+    resolveGodotPath(),
+    ["--headless", "--path", projectDir, "--script", "res://smoke_bridge.gd"],
+    projectDir,
+  );
+  try {
+    const ready = await bridge.waitFor((message) => message.ready === true);
+    assert.equal(ready.protocolVersion, PROTOCOL_VERSION);
+
+    bridge.send({ id: 1, cmd: "manifest" });
+    const manifest = await bridge.waitFor((message) => message.id === 1);
+    assert.equal(manifest.ok, true);
+    assert.equal(manifest.manifest.name, "game");
+    assert.ok(manifest.manifest.metrics.some((metric) => metric.name === "time" && metric.kind === "number"));
+    assert.ok(manifest.manifest.policies.some((policy) => policy.name === "idle"));
+    const scenario = manifest.manifest.scenarios.find((entry) => entry.id === "idle-2s");
+    assert.ok(scenario, "generated manifest must declare the idle-2s scenario");
+
+    bridge.send({ id: 2, cmd: "reset", seed: scenario.seed });
+    const reset = await bridge.waitFor((message) => message.id === 2);
+    assert.equal(reset.ok, true);
+    assert.equal(reset.tick, 0);
+    assert.equal(reset.observation.seed, scenario.seed);
+    assert.equal(reset.observation.state, "Running");
+    assert.equal(reset.observation.timeSeconds, 0);
+
+    bridge.send({
+      id: 3,
+      cmd: "run_until",
+      condition: scenario.condition,
+      policy: scenario.policy,
+      timeoutMs: scenario.timeoutMs,
+    });
+    const run = await bridge.waitFor((message) => message.id === 3, 60000);
+    assert.equal(run.ok, true);
+    assert.equal(run.reached, true);
+    assert.equal(run.outcome, "condition");
+    assert.equal(run.policy, "idle");
+    assert.equal(run.observation.timeSeconds, 2);
+    assert.ok(run.ticksRun >= 120);
+
+    bridge.send({ id: 4, cmd: "replay" });
+    const replayResponse = await bridge.waitFor((message) => message.id === 4);
+    assert.equal(replayResponse.ok, true);
+    const replay = JSON.parse(replayResponse.replay);
+    assert.equal(replay.schemaVersion, 1);
+    assert.equal(replay.seed, scenario.seed);
+    assert.equal(replay.ticks, run.ticksRun);
+    assert.equal(replay.inputs.length, replay.ticks);
+    assert.equal(replay.observations.length, replay.ticks + 1);
+
+    bridge.send({ id: 5, cmd: "replay_verify", replay: replayResponse.replay });
+    const verify = await bridge.waitFor((message) => message.id === 5, 120000);
+    assert.equal(verify.ok, true);
+    assert.equal(verify.matches, true);
+    assert.equal(verify.firstDifference, null);
+    assert.equal(verify.observation.tick, replay.ticks);
+    assert.equal(bridge.stderr(), "");
+  } finally {
+    await bridge.close();
   }
 });

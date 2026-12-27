@@ -9,6 +9,7 @@ import {
 } from "../src/cli.js";
 import { buildClientConfig } from "../src/clients.js";
 import { SERVER_VERSION } from "../src/protocol.js";
+import { formatScaffoldInstructions, initAdapter, ScaffoldError } from "../src/scaffold.js";
 import { createAgentPlayServer } from "../src/server.js";
 
 async function main() {
@@ -35,6 +36,19 @@ async function main() {
     const config = buildClientConfig(parsed);
     process.stdout.write(config.text);
     process.stderr.write(`${config.hint}\n`);
+    return;
+  }
+  if (parsed.command === "init-adapter") {
+    try {
+      const result = initAdapter(parsed);
+      process.stdout.write(formatScaffoldInstructions(result));
+    } catch (error) {
+      if (error instanceof ScaffoldError) {
+        process.stderr.write(`${error.message}\n`);
+        process.exit(1);
+      }
+      throw error;
+    }
     return;
   }
   if (parsed.command === "install-addon") {

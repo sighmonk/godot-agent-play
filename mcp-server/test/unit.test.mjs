@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -13,6 +13,7 @@ import {
 } from "../src/cli.js";
 import { buildClientConfig, CLI_PATH, CLIENT_NAMES, SERVER_KEY } from "../src/clients.js";
 import { PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION } from "../src/protocol.js";
+import { initAdapter, ScaffoldError } from "../src/scaffold.js";
 import { buildTools, validateManifest } from "../src/server.js";
 
 const tempDirs = [];
@@ -345,6 +346,169 @@ test("config command prints the client config to stdout and the target hint to s
   );
   assert.equal(failed.status, 1);
   assert.match(failed.stderr, /Unknown client 'nope'/);
+});
+
+test("cli parses init-adapter options and rejects invalid invocations", () => {
+  const cwd = tempDir("gap-init-");
+  assert.deepEqual(parseCliArgs(["init-adapter", "game"], { cwd, env: {} }), {
+    command: "init-adapter",
+    projectDir: join(cwd, "game"),
+    name: "GameAdapter",
+    force: false,
+  });
+  assert.deepEqual(
+    parseCliArgs(["init-adapter", "game", "--name", "PlayerAdapter", "--force"], { cwd, env: {} }),
+    {
+      command: "init-adapter",
+      projectDir: join(cwd, "game"),
+      name: "PlayerAdapter",
+      force: true,
+    },
+  );
+  assert.equal(
+    parseCliArgs(["init-adapter", "--name=PlayerAdapter", "game"], { cwd, env: {} }).name,
+    "PlayerAdapter",
+  );
+  assert.deepEqual(parseCliArgs(["init-adapter", "--help"], { cwd, env: {} }), { command: "help" });
+
+  assert.throws(
+    () => parseCliArgs(["init-adapter"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /requires a Godot project/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["init-adapter", "game", "--bogus"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Unknown init-adapter option: --bogus/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["init-adapter", "a", "b"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Unexpected argument: b/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["init-adapter", "game", "--name"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Option --name requires/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["init-adapter", "game", "--name", "--force"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Option --name requires/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["init-adapter", "game", "--name="], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Option --name requires/.test(error.message),
+  );
+});
+
+test("init-adapter writes the adapter scaffold and refuses overwrite without force", () => {
+  const projectDir = tempDir("gap-scaffold-");
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  const result = initAdapter({ projectDir, name: "PlayerAdapter", force: false });
+  assert.equal(result.className, "PlayerAdapter");
+  assert.equal(result.namespace, "AgentPlayAdapter");
+  assert.equal(result.targetDir, join(projectDir, "AgentPlay"));
+  assert.equal(result.bridgeScene, "res://AgentPlay/Bridge.tscn");
+  assert.equal(result.adapterScriptPath, "res://AgentPlay/PlayerAdapter.cs");
+  assert.deepEqual(readdirSync(result.targetDir).sort(), [
+    "PlayerAdapter.cs",
+    "PlayerAdapterActionJson.cs",
+    "PlayerAdapterManifest.cs",
+    "README.md",
+  ]);
+  for (const file of result.files) {
+    const text = readFileSync(file, "utf8");
+    assert.ok(text.length > 0);
+    assert.ok(!text.includes("\r"), `${file} should use LF line endings`);
+  }
+
+  const adapter = readFileSync(join(result.targetDir, "PlayerAdapter.cs"), "utf8");
+  assert.match(adapter, /public partial class PlayerAdapter : Node, IAgentPlayAdapter/);
+  assert.match(adapter, /public string NormalizeAction\(string actionJson\)/);
+  assert.match(adapter, /public void ApplyAction\(string normalizedActionJson\)/);
+  assert.match(adapter, /public AgentPlayObservation Observe\(long tick\)/);
+  assert.match(adapter, /public IAgentPlayPolicy CreatePolicy\(string name, string\? optionsJson\)/);
+  assert.match(adapter, /public override void _PhysicsProcess\(double delta\)/);
+  assert.match(adapter, /\/\/ TODO: reset all gameplay state/);
+  assert.match(adapter, /ProcessMode = ProcessModeEnum\.Pausable/);
+
+  const manifest = readFileSync(join(result.targetDir, "PlayerAdapterManifest.cs"), "utf8");
+  assert.match(manifest, /private const string ActionSchema = """/);
+  assert.match(manifest, /private const string ObservationSchema = """/);
+  assert.match(manifest, /new\("state", AgentPlayMetricKind\.Text/);
+  assert.match(manifest, /new\("time", AgentPlayMetricKind\.Number/);
+  assert.match(manifest, /new\("idle",/);
+  assert.match(manifest, /"idle-2s"/);
+  assert.match(manifest, /defaultPolicy: "idle"/);
+
+  const readme = readFileSync(join(result.targetDir, "README.md"), "utf8");
+  assert.match(readme, /res:\/\/addons\/agent_play\/Godot\/AgentPlayBridge\.cs/);
+  assert.match(readme, /res:\/\/AgentPlay\/PlayerAdapter\.cs/);
+  assert.match(readme, /res:\/\/AgentPlay\/Bridge\.tscn/);
+  assert.match(readme, /--fixed-fps 60/);
+  assert.match(readme, /save_replay/);
+  assert.match(readme, /firstDifference: null/);
+
+  const adapterPath = join(result.targetDir, "PlayerAdapter.cs");
+  writeFileSync(adapterPath, "// local edit");
+  assert.throws(
+    () => initAdapter({ projectDir, name: "PlayerAdapter", force: false }),
+    (error) => error instanceof ScaffoldError && /--force/.test(error.message),
+  );
+  assert.equal(readFileSync(adapterPath, "utf8"), "// local edit");
+  initAdapter({ projectDir, name: "PlayerAdapter", force: true });
+  assert.match(readFileSync(adapterPath, "utf8"), /class PlayerAdapter/);
+
+  const defaultProject = tempDir("gap-scaffold-default-");
+  writeFileSync(join(defaultProject, "project.godot"), "config_version=5\n");
+  const defaultResult = initAdapter({ projectDir: defaultProject });
+  assert.equal(defaultResult.className, "GameAdapter");
+  assert.ok(existsSync(join(defaultProject, "AgentPlay", "GameAdapter.cs")));
+});
+
+test("init-adapter validates the project and the C# class name", () => {
+  const notProject = tempDir("gap-scaffold-empty-");
+  assert.throws(
+    () => initAdapter({ projectDir: notProject }),
+    (error) => error instanceof ScaffoldError && /Not a Godot project/.test(error.message),
+  );
+  const projectDir = tempDir("gap-scaffold-invalid-");
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  for (const name of ["1Bad", "Bad Name", "class", ""]) {
+    assert.throws(
+      () => initAdapter({ projectDir, name }),
+      (error) => error instanceof ScaffoldError && /Invalid adapter class name/.test(error.message),
+    );
+  }
+  assert.ok(!existsSync(join(projectDir, "AgentPlay")));
+});
+
+test("init-adapter command prints next steps and exits non-zero on errors", () => {
+  const binPath = join(PACKAGE_ROOT, "mcp-server", "bin", "godot-agent-play.js");
+  const projectDir = tempDir("gap-scaffold-bin-");
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  const ok = spawnSync(
+    process.execPath,
+    [binPath, "init-adapter", projectDir, "--name", "MyAdapter"],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /Created MyAdapter adapter scaffold/);
+  assert.match(ok.stdout, /AgentPlayBridge\.cs/);
+  assert.match(ok.stdout, /res:\/\/AgentPlay\/Bridge\.tscn/);
+  assert.ok(existsSync(join(projectDir, "AgentPlay", "MyAdapter.cs")));
+
+  const again = spawnSync(
+    process.execPath,
+    [binPath, "init-adapter", projectDir, "--name", "MyAdapter"],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(again.status, 1);
+  assert.match(again.stderr, /--force/);
+
+  const notProject = tempDir("gap-scaffold-bin-empty-");
+  const failed = spawnSync(process.execPath, [binPath, "init-adapter", notProject], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Not a Godot project/);
 });
 
 test("resolveGodotPath prefers environment variables then the platform fallback", () => {
