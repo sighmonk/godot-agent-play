@@ -2,12 +2,16 @@
 
 `godot-agent-play` runs as a local stdio MCP server. Any client that can launch a stdio command
 can drive the game: the client starts Node.js 22+ with
-`mcp-server/bin/godot-agent-play.js --project <game-dir> --bridge-scene <res://...>`, and the server
-spawns Godot headlessly with your bridge scene.
+`mcp-server/bin/godot-agent-play.js --project <game-dir> --adapter <res://AgentPlay/GameAdapter.gd>`,
+and the server spawns Godot headlessly with the bundled GDScript runtime (`--script`) or your
+addon runtime/scene if you configure one. The adapter is game-owned; see [adapting.md](adapting.md).
 
 The MCP server is not published to npm yet. Use this repository checkout (or a release artifact once
 one is published) and point the client at its absolute `mcp-server/bin/godot-agent-play.js` path.
-The bridge scene and adapter are game-owned; see [adapting.md](adapting.md).
+The examples below use the default no-addon runtime (`--adapter`). If you installed the addon and
+want to pin its runtime, add `"--runtime", "res://addons/agent_play/agent_play_bridge_main.gd"`
+after `--adapter`; if you authored a bridge scene in the editor, replace `--adapter <path>` with
+`--bridge-scene res://AgentPlay/Bridge.tscn`.
 
 ## Generate a ready-to-paste config
 
@@ -18,13 +22,13 @@ backslashes and spaces work without manual editing.
 Windows (PowerShell):
 
 ```powershell
-node C:\path\to\godot-agent-play\mcp-server\bin\godot-agent-play.js config --client copilot --project C:\path\to\your\game --bridge-scene res://AgentPlay/Bridge.tscn
+node C:\path\to\godot-agent-play\mcp-server\bin\godot-agent-play.js config --client copilot --project C:\path\to\your\game --adapter res://AgentPlay/GameAdapter.gd
 ```
 
 macOS/Linux (POSIX shell):
 
 ```bash
-node /path/to/godot-agent-play/mcp-server/bin/godot-agent-play.js config --client copilot --project /path/to/your/game --bridge-scene res://AgentPlay/Bridge.tscn
+node /path/to/godot-agent-play/mcp-server/bin/godot-agent-play.js config --client copilot --project /path/to/your/game --adapter res://AgentPlay/GameAdapter.gd
 ```
 
 When the CLI is on `PATH` (or installed from a package), replace
@@ -36,7 +40,9 @@ existing JSON/TOML file.
 | --- | --- |
 | `--client <name>` | Required. Client format to print; see the table below. |
 | `--project <dir>` | Godot project directory (default: current directory). Written as an absolute path. |
-| `--bridge-scene <res://...>` | Bridge scene path; required unless `AGENT_PLAY_BRIDGE_SCENE` is set. |
+| `--adapter <res://...>` | Adapter script path; use this default no-addon mode unless you set `--bridge-scene` or `AGENT_PLAY_ADAPTER`. |
+| `--runtime <res://...>` | Optional with `--adapter`: project-installed addon launcher such as `res://addons/agent_play/agent_play_bridge_main.gd` (`AGENT_PLAY_RUNTIME`). |
+| `--bridge-scene <res://...>` | Editor-authored bridge scene path (`AGENT_PLAY_BRIDGE_SCENE`); mutually exclusive with `--adapter`. |
 | `--godot <path>` | Adds `--godot <path>` to the generated args (use when the client cannot see Godot). |
 | `--replays-dir <dir>` | Adds `--replays-dir <dir>` to the generated args (default is `<project>/.agent-play/replays`). |
 | `--godot-arg <arg>` | Repeatable; adds `--godot-arg <arg>` to the generated args (for example `--godot-arg=--fixed-fps --godot-arg=60` for a fixed process step). |
@@ -47,6 +53,9 @@ clients launched outside your shell still find Node. Pass `--node node` to use `
 client's `PATH` instead. The server still finds Godot through the standard resolution order unless
 `--godot` is included: `GODOT_BIN`/`GODOT_PATH`/`GODOT` in the client's environment, the default
 Windows console path, then `godot` on `PATH`.
+
+Godot 4.2+ works with standard or .NET builds. On Windows use Godot 4.3 or newer for the stdio
+bridge; Godot 4.2 on Windows cannot read piped stdin and the bridge reports a clear startup error.
 
 | Client | `--client` | Config file | Top-level key |
 | --- | --- | --- | --- |
@@ -79,8 +88,8 @@ workspace root, or merge the `godot-agent-play` entry into the Copilot user conf
         "C:\\path\\to\\godot-agent-play\\mcp-server\\bin\\godot-agent-play.js",
         "--project",
         "C:\\path\\to\\your\\game",
-        "--bridge-scene",
-        "res://AgentPlay/Bridge.tscn"
+        "--adapter",
+        "res://AgentPlay/GameAdapter.gd"
       ]
     }
   }
@@ -101,8 +110,8 @@ user-profile `mcp.json`. That format uses a top-level `servers` object and requi
         "C:\\path\\to\\godot-agent-play\\mcp-server\\bin\\godot-agent-play.js",
         "--project",
         "C:\\path\\to\\your\\game",
-        "--bridge-scene",
-        "res://AgentPlay/Bridge.tscn"
+        "--adapter",
+        "res://AgentPlay/GameAdapter.gd"
       ]
     }
   }
@@ -129,8 +138,8 @@ asks you to approve project-scoped servers.
         "C:\\path\\to\\godot-agent-play\\mcp-server\\bin\\godot-agent-play.js",
         "--project",
         "C:\\path\\to\\your\\game",
-        "--bridge-scene",
-        "res://AgentPlay/Bridge.tscn"
+        "--adapter",
+        "res://AgentPlay/GameAdapter.gd"
       ]
     }
   }
@@ -143,13 +152,13 @@ all projects instead of `.mcp.json`):
 Windows (PowerShell):
 
 ```powershell
-claude mcp add --scope project godot-agent-play -- "C:\Program Files\nodejs\node.exe" "C:\path\to\godot-agent-play\mcp-server\bin\godot-agent-play.js" --project "C:\path\to\your\game" --bridge-scene "res://AgentPlay/Bridge.tscn"
+claude mcp add --scope project godot-agent-play -- "C:\Program Files\nodejs\node.exe" "C:\path\to\godot-agent-play\mcp-server\bin\godot-agent-play.js" --project "C:\path\to\your\game" --adapter "res://AgentPlay/GameAdapter.gd"
 ```
 
 POSIX:
 
 ```bash
-claude mcp add --scope project godot-agent-play -- node /path/to/godot-agent-play/mcp-server/bin/godot-agent-play.js --project /path/to/your/game --bridge-scene "res://AgentPlay/Bridge.tscn"
+claude mcp add --scope project godot-agent-play -- node /path/to/godot-agent-play/mcp-server/bin/godot-agent-play.js --project /path/to/your/game --adapter "res://AgentPlay/GameAdapter.gd"
 ```
 
 Verify with `claude mcp list` (or `/mcp` inside a session) and confirm the server is connected and
@@ -173,8 +182,8 @@ exposes the seven tools.
         "C:\\path\\to\\godot-agent-play\\mcp-server\\bin\\godot-agent-play.js",
         "--project",
         "C:\\path\\to\\your\\game",
-        "--bridge-scene",
-        "res://AgentPlay/Bridge.tscn"
+        "--adapter",
+        "res://AgentPlay/GameAdapter.gd"
       ]
     }
   }
@@ -196,8 +205,8 @@ args = [
   "C:\\path\\to\\godot-agent-play\\mcp-server\\bin\\godot-agent-play.js",
   "--project",
   "C:\\path\\to\\your\\game",
-  "--bridge-scene",
-  "res://AgentPlay/Bridge.tscn"
+  "--adapter",
+  "res://AgentPlay/GameAdapter.gd"
 ]
 ```
 
@@ -218,8 +227,8 @@ merge it into `~/.cursor/mcp.json` for all projects:
         "C:\\path\\to\\godot-agent-play\\mcp-server\\bin\\godot-agent-play.js",
         "--project",
         "C:\\path\\to\\your\\game",
-        "--bridge-scene",
-        "res://AgentPlay/Bridge.tscn"
+        "--adapter",
+        "res://AgentPlay/GameAdapter.gd"
       ]
     }
   }
@@ -242,8 +251,8 @@ with the seven tools.
         "C:\\path\\to\\godot-agent-play\\mcp-server\\bin\\godot-agent-play.js",
         "--project",
         "C:\\path\\to\\your\\game",
-        "--bridge-scene",
-        "res://AgentPlay/Bridge.tscn"
+        "--adapter",
+        "res://AgentPlay/GameAdapter.gd"
       ]
     }
   }
@@ -273,8 +282,8 @@ settings JSON (MCP Servers panel → Configure MCP Servers), or edit
         "C:\\path\\to\\godot-agent-play\\mcp-server\\bin\\godot-agent-play.js",
         "--project",
         "C:\\path\\to\\your\\game",
-        "--bridge-scene",
-        "res://AgentPlay/Bridge.tscn"
+        "--adapter",
+        "res://AgentPlay/GameAdapter.gd"
       ]
     }
   }
@@ -298,8 +307,8 @@ most MCP clients that support stdio servers:
         "C:\\path\\to\\godot-agent-play\\mcp-server\\bin\\godot-agent-play.js",
         "--project",
         "C:\\path\\to\\your\\game",
-        "--bridge-scene",
-        "res://AgentPlay/Bridge.tscn"
+        "--adapter",
+        "res://AgentPlay/GameAdapter.gd"
       ]
     }
   }
@@ -314,8 +323,11 @@ not expose it through a network transport; see [security.md](security.md).
 Every documented config launches the same command:
 
 ```text
-<node> <repo>/mcp-server/bin/godot-agent-play.js --project <game-dir> --bridge-scene <res://...>
+<node> <repo>/mcp-server/bin/godot-agent-play.js --project <game-dir> --adapter <res://AgentPlay/GameAdapter.gd>
 ```
+
+Add `--runtime res://addons/agent_play/agent_play_bridge_main.gd` when pinning the addon runtime,
+or use `--bridge-scene <res://...>` for an editor-authored scene instead of `--adapter`.
 
 A healthy connection answers `initialize` and returns these seven tools from `tools/list`:
 `reset`, `observe`, `step`, `run_until`, `list_scenarios`, `save_replay`, `load_replay`.
@@ -334,6 +346,9 @@ node --test mcp-server/test/integration.test.mjs
 node --test mcp-server/test/unit.test.mjs
 GODOT_BIN=godot node --test mcp-server/test/integration.test.mjs
 ```
+
+The integration tests need Godot 4.3+ on Windows (Godot 4.2 cannot read piped stdin there) or any
+Godot 4.2+ on Linux/macOS.
 
 ## Agent usage guide
 

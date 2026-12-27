@@ -22,7 +22,6 @@ with Pillow. The command and output are deterministic; the terminal chrome and c
 presentation only. The PNG is a still of the final frame.
 
 ```powershell
-dotnet build Godot.AgentPlay.sln --nologo
 godot --headless --path . --import
 node mcp-server/examples/demo-flow.mjs
 ```
@@ -33,15 +32,18 @@ default `.agent-play/replays` directory. The last line of the run is
 `PASS: replay verified byte-for-byte`; the script exits with code 0 only when `load_replay` reports
 `matches=true` and `firstDifference=null`.
 
-`mcp-tools.png` is rendered from the `tools/list` result of the same server and fixture bridge
+`mcp-tools.png` is rendered from the `tools/list` result of the same server and fixture adapter
 (`reset`, `observe`, `step`, `run_until`, `list_scenarios`, `save_replay`, `load_replay`). Run the
 demo command above and inspect `tools/list` from any MCP client to see the same schemas.
 
-## ai-director-demo gameplay (Movie Maker capture)
+## ai-director-demo gameplay (archived Movie Maker capture)
 
-[`ai-director-demo`](https://github.com/sighmonk/ai-director-demo) drives its existing game with the
-vendor `addons/agent_play` copy and the `Src/AgentPlay/AgentPlayRunner.tscn` scene. The capture runs
-the `chase-15s` scenario (seed `111111`, policy `chase_shoot`); the runner reports
+These clips predate the GDScript runtime port ([#27](https://github.com/sighmonk/godot-agent-play/issues/27))
+and were captured with the former C# runner scene in
+[`ai-director-demo`](https://github.com/sighmonk/ai-director-demo). They are kept as visual archive;
+the capture commands below describe the historical revision, not the current GDScript runner.
+
+The `chase-15s` scenario (seed `111111`, policy `chase_shoot`); the runner reported
 `DONE seed=111111 ticks=901 policy=chase_shoot reached=true`, with 4 kills, 20 damage taken and
 health 80 at the end.
 

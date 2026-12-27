@@ -1,0 +1,435 @@
+extends Node
+
+## Deterministic reference adapter for godot-agent-play: a tiny arena exercise where the agent
+## moves a player, attacks a stationary enemy and can pause/resume. It owns all game rules and is
+## used by the fixture sandbox and the MCP integration tests. The file is self-contained: it does
+## not import the addon and can be copied into a game project as a starting point.
+
+const PLAYER_SPEED_PER_TICK := 0.08
+const ARENA_HALF_EXTENT := 4.0
+const ENEMY_Z := 3.0
+const ENEMY_MAX_HEALTH := 30
+const ATTACK_DAMAGE := 10
+const ATTACK_COOLDOWN_TICKS := 10
+const ATTACK_RANGE := 1.2
+const DEFAULT_STOP_DISTANCE := 0.5
+const MAX_STOP_DISTANCE := 10.0
+const STATE_RUNNING := "Running"
+const STATE_PAUSED := "Paused"
+const ENEMY_OFFSETS := [-0.75, 0.75, -0.5, 0.5, -0.25, 0.25, 0.0]
+const DEFAULT_ACTION_JSON := "{\"moveX\":0,\"moveZ\":0,\"attack\":false,\"pause\":false}"
+
+const ACTION_SCHEMA := """{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "moveX": { "type": "number", "minimum": -1, "maximum": 1, "description": "Horizontal movement input; combined with moveZ the length is at most 1." },
+    "moveZ": { "type": "number", "minimum": -1, "maximum": 1, "description": "Depth movement input; combined with moveX the length is at most 1." },
+    "attack": { "type": "boolean", "description": "Hold to attack when an enemy is in range." },
+    "pause": { "type": "boolean", "description": "Toggle pause on the rising edge." }
+  }
+}"""
+
+const OBSERVATION_SCHEMA := """{
+  "type": "object",
+  "required": ["schemaVersion", "tick", "seed", "state", "timeSeconds", "player", "enemy", "kills"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "tick": { "type": "integer" },
+    "seed": { "type": "integer" },
+    "state": { "type": "string", "enum": ["Running", "Paused"] },
+    "timeSeconds": { "type": "number" },
+    "player": {
+      "type": "object",
+      "required": ["x", "z"],
+      "properties": { "x": { "type": "number" }, "z": { "type": "number" } }
+    },
+    "enemy": {
+      "type": "object",
+      "required": ["x", "z", "health"],
+      "properties": {
+        "x": { "type": "number" },
+        "z": { "type": "number" },
+        "health": { "type": "integer" }
+      }
+    },
+    "kills": { "type": "integer" }
+  }
+}"""
+
+const CHASE_OPTIONS_SCHEMA := """{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "stopDistance": { "type": "number", "minimum": 0, "maximum": 10, "description": "Distance from the enemy at which movement stops (default 0.5)." }
+  }
+}"""
+
+var _manifest = null
+var _seed := 0
+var _run_active := false
+var _run_running := false
+var _simulation_ticks := 0
+var _player_x := 0.0
+var _player_z := 0.0
+var _enemy_x := 0.0
+var _enemy_health := ENEMY_MAX_HEALTH
+var _kills := 0
+var _attack_cooldown := 0
+var _move_x := 0.0
+var _move_z := 0.0
+var _attack_requested := false
+var _previous_pause := false
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_PAUSABLE
+
+func get_manifest() -> Dictionary:
+	if _manifest == null:
+		_manifest = _build_manifest()
+	return _manifest
+
+func is_run_active() -> bool:
+	return _run_active
+
+func is_run_running() -> bool:
+	return _run_active and _run_running
+
+func start_run(run_seed: int) -> void:
+	_seed = run_seed
+	_run_active = true
+	_run_running = true
+	_simulation_ticks = 0
+	_player_x = 0.0
+	_player_z = 0.0
+	_enemy_x = _enemy_offset(run_seed, 0)
+	_enemy_health = ENEMY_MAX_HEALTH
+	_kills = 0
+	_attack_cooldown = 0
+	release_inputs()
+
+func stop_run() -> void:
+	_run_active = false
+	_run_running = false
+	release_inputs()
+
+func release_inputs() -> void:
+	_move_x = 0.0
+	_move_z = 0.0
+	_attack_requested = false
+	_previous_pause = false
+
+func normalize_action(action_json: String) -> Dictionary:
+	if action_json.strip_edges() == "":
+		return {"ok": false, "error": "Action must be a JSON object."}
+	var parser := JSON.new()
+	if parser.parse(action_json) != OK:
+		return {"ok": false, "error": "Action is not valid JSON: " + parser.get_error_message()}
+	var root = parser.data
+	if typeof(root) != TYPE_DICTIONARY:
+		return {"ok": false, "error": "Action must be a JSON object."}
+	var move_x := 0.0
+	var move_z := 0.0
+	var attack := false
+	var pause := false
+	for key in root.keys():
+		var property_name := str(key)
+		var value = root[key]
+		match property_name:
+			"moveX":
+				var move_x_result := _read_bounded_number(value, "moveX")
+				if not bool(move_x_result["ok"]):
+					return move_x_result
+				move_x = float(move_x_result["value"])
+			"moveZ":
+				var move_z_result := _read_bounded_number(value, "moveZ")
+				if not bool(move_z_result["ok"]):
+					return move_z_result
+				move_z = float(move_z_result["value"])
+			"attack":
+				var attack_result := _read_boolean(value, "attack")
+				if not bool(attack_result["ok"]):
+					return attack_result
+				attack = bool(attack_result["value"])
+			"pause":
+				var pause_result := _read_boolean(value, "pause")
+				if not bool(pause_result["ok"]):
+					return pause_result
+				pause = bool(pause_result["value"])
+			_:
+				return {"ok": false, "error": "Unknown action field '%s'." % property_name}
+	var length_squared := (move_x * move_x) + (move_z * move_z)
+	if length_squared > 1.0:
+		var scale := 1.0 / sqrt(length_squared)
+		move_x *= scale
+		move_z *= scale
+	return {"ok": true, "value": format_action(move_x, move_z, attack, pause)}
+
+func apply_action(normalized_action_json: String) -> void:
+	if not _run_active or normalized_action_json.strip_edges() == "":
+		return
+	var root = JSON.parse_string(normalized_action_json)
+	if typeof(root) != TYPE_DICTIONARY:
+		return
+	_move_x = float(root.get("moveX", 0.0))
+	_move_z = float(root.get("moveZ", 0.0))
+	_attack_requested = bool(root.get("attack", false))
+	var pause := bool(root.get("pause", false))
+	if pause and not _previous_pause:
+		_run_running = not _run_running
+	_previous_pause = pause
+
+func observe(tick: int) -> Dictionary:
+	var ticks_per_second: int = max(1, Engine.physics_ticks_per_second)
+	var time_seconds := _normalize_number(float(_simulation_ticks) / float(ticks_per_second))
+	var player_x := _normalize_number(_player_x)
+	var player_z := _normalize_number(_player_z)
+	var enemy_x := _normalize_number(_enemy_x)
+	var enemy_z := _normalize_number(ENEMY_Z)
+	var dx := _enemy_x - _player_x
+	var dz := ENEMY_Z - _player_z
+	var distance := _normalize_number(sqrt((dx * dx) + (dz * dz)))
+	var state := STATE_RUNNING if _run_running else STATE_PAUSED
+	var json_text := (
+		"{\"schemaVersion\":1"
+		+ ",\"tick\":" + str(int(tick))
+		+ ",\"seed\":" + str(_seed)
+		+ ",\"state\":\"" + state + "\""
+		+ ",\"timeSeconds\":" + _format_number(time_seconds)
+		+ ",\"player\":{\"x\":" + _format_number(player_x) + ",\"z\":" + _format_number(player_z) + "}"
+		+ ",\"enemy\":{\"x\":" + _format_number(enemy_x)
+		+ ",\"z\":" + _format_number(enemy_z)
+		+ ",\"health\":" + str(_enemy_health) + "}"
+		+ ",\"kills\":" + str(_kills)
+		+ "}"
+	)
+	return {
+		"json": json_text,
+		"numbers": {
+			"tick": float(tick),
+			"time": time_seconds,
+			"kills": float(_kills),
+			"enemyHealth": float(_enemy_health),
+			"distance": distance,
+		},
+		"texts": {"state": state},
+	}
+
+func create_policy(policy_name: String, options_json) -> Dictionary:
+	if policy_name.to_lower() == "chase_attack":
+		var stop_distance := _parse_chase_options(options_json)
+		if not bool(stop_distance["ok"]):
+			return stop_distance
+		return {"ok": true, "value": ChaseAttackPolicy.new(float(stop_distance["value"]), self)}
+	if policy_name.to_lower() == "idle":
+		var validation_error := _validate_idle_options(options_json)
+		if validation_error != "":
+			return {"ok": false, "error": validation_error}
+		return {"ok": true, "value": IdlePolicy.new(DEFAULT_ACTION_JSON)}
+	return {
+		"ok": false,
+		"error": "Unknown policy '%s'. Available policies: chase_attack, idle." % policy_name,
+	}
+
+func _physics_process(_delta: float) -> void:
+	if not _run_active or not _run_running:
+		return
+	_simulation_ticks += 1
+	if _attack_cooldown > 0:
+		_attack_cooldown -= 1
+	var length_squared := (_move_x * _move_x) + (_move_z * _move_z)
+	if length_squared > 0.0:
+		_player_x = clampf(_player_x + (_move_x * PLAYER_SPEED_PER_TICK), -ARENA_HALF_EXTENT, ARENA_HALF_EXTENT)
+		_player_z = clampf(_player_z + (_move_z * PLAYER_SPEED_PER_TICK), -ARENA_HALF_EXTENT, ARENA_HALF_EXTENT)
+	if _attack_requested and _attack_cooldown == 0:
+		var dx := _enemy_x - _player_x
+		var dz := ENEMY_Z - _player_z
+		var distance := sqrt((dx * dx) + (dz * dz))
+		if distance <= ATTACK_RANGE:
+			_enemy_health -= ATTACK_DAMAGE
+			_attack_cooldown = ATTACK_COOLDOWN_TICKS
+			if _enemy_health <= 0:
+				_kills += 1
+				_enemy_health = ENEMY_MAX_HEALTH
+				_enemy_x = _enemy_offset(_seed, _kills)
+
+static func format_action(move_x: float, move_z: float, attack: bool, pause: bool) -> String:
+	return (
+		"{\"moveX\":" + _format_number(_normalize_number(move_x))
+		+ ",\"moveZ\":" + _format_number(_normalize_number(move_z))
+		+ ",\"attack\":" + ("true" if attack else "false")
+		+ ",\"pause\":" + ("true" if pause else "false")
+		+ "}"
+	)
+
+static func _build_manifest() -> Dictionary:
+	return {
+		"protocolVersion": 1,
+		"name": "fixture",
+		"description": "Deterministic reference arena: move a player, attack a stationary enemy and toggle pause.",
+		"observationSchemaVersion": 1,
+		"defaultPolicy": "chase_attack",
+		"actionSchema": JSON.parse_string(ACTION_SCHEMA),
+		"observationSchema": JSON.parse_string(OBSERVATION_SCHEMA),
+		"metrics": [
+			{"name": "state", "kind": "text", "description": "Run state: Running or Paused."},
+			{"name": "tick", "kind": "number", "description": "Harness tick of the observation."},
+			{"name": "time", "kind": "number", "description": "Simulated seconds elapsed while running."},
+			{"name": "kills", "kind": "number", "description": "Enemies defeated this run."},
+			{"name": "enemyHealth", "kind": "number", "description": "Health of the current enemy."},
+			{"name": "distance", "kind": "number", "description": "Distance from the player to the enemy."},
+		],
+		"policies": [
+			{
+				"name": "chase_attack",
+				"description": "Move toward the enemy until stopDistance and hold attack.",
+				"optionsSchema": JSON.parse_string(CHASE_OPTIONS_SCHEMA),
+			},
+			{"name": "idle", "description": "Stand still and never attack."},
+		],
+		"scenarios": [
+			{
+				"id": "idle-2s",
+				"description": "Stand still for two simulated seconds.",
+				"seed": 24301,
+				"policy": "idle",
+				"condition": "time >= 2 or state != \"Running\"",
+				"timeoutMs": 5000,
+			},
+			{
+				"id": "first-kill",
+				"description": "Chase and defeat the first enemy with the default policy.",
+				"seed": 24301,
+				"policy": "chase_attack",
+				"condition": "kills >= 1 or state != \"Running\"",
+				"timeoutMs": 5000,
+				"options": {"stopDistance": 0.5},
+			},
+		],
+	}
+
+static func _enemy_offset(seed_value: int, index: int) -> float:
+	var slot := (seed_value + index) % ENEMY_OFFSETS.size()
+	return float(ENEMY_OFFSETS[slot])
+
+static func _read_bounded_number(value, field_name: String) -> Dictionary:
+	if typeof(value) != TYPE_FLOAT and typeof(value) != TYPE_INT:
+		return {"ok": false, "error": "Action field '%s' must be a finite number." % field_name}
+	var number := float(value)
+	if not is_finite(number):
+		return {"ok": false, "error": "Action field '%s' must be a finite number." % field_name}
+	if number < -1.0 or number > 1.0:
+		return {"ok": false, "error": "Action field '%s' must be between -1 and 1." % field_name}
+	return {"ok": true, "value": number}
+
+static func _read_boolean(value, field_name: String) -> Dictionary:
+	if typeof(value) != TYPE_BOOL:
+		return {"ok": false, "error": "Action field '%s' must be a boolean." % field_name}
+	return {"ok": true, "value": bool(value)}
+
+static func _parse_chase_options(options_json) -> Dictionary:
+	var stop_distance := DEFAULT_STOP_DISTANCE
+	if options_json == null or str(options_json).strip_edges() == "":
+		return {"ok": true, "value": stop_distance}
+	var parser := JSON.new()
+	if parser.parse(str(options_json)) != OK:
+		return {"ok": false, "error": "Policy options are not valid JSON: " + parser.get_error_message()}
+	var root = parser.data
+	if typeof(root) != TYPE_DICTIONARY:
+		return {"ok": false, "error": "Policy options must be a JSON object."}
+	for key in root.keys():
+		var property_name := str(key)
+		if property_name != "stopDistance":
+			return {"ok": false, "error": "Unknown chase_attack option '%s'." % property_name}
+		var value = root[key]
+		if typeof(value) != TYPE_FLOAT and typeof(value) != TYPE_INT:
+			return {
+				"ok": false,
+				"error": "'stopDistance' must be a number between 0 and %s." % _format_number(MAX_STOP_DISTANCE),
+			}
+		var number := float(value)
+		if not is_finite(number) or number < 0.0 or number > MAX_STOP_DISTANCE:
+			return {
+				"ok": false,
+				"error": "'stopDistance' must be a number between 0 and %s." % _format_number(MAX_STOP_DISTANCE),
+			}
+		stop_distance = number
+	return {"ok": true, "value": stop_distance}
+
+static func _validate_idle_options(options_json) -> String:
+	if options_json == null or str(options_json).strip_edges() == "":
+		return ""
+	var parser := JSON.new()
+	if parser.parse(str(options_json)) != OK:
+		return "Policy options are not valid JSON: " + parser.get_error_message()
+	var root = parser.data
+	if typeof(root) != TYPE_DICTIONARY:
+		return "Policy options must be a JSON object."
+	for key in root.keys():
+		return "Unknown idle option '%s'." % str(key)
+	return ""
+
+static func _normalize_number(value: float) -> float:
+	var rounded := _round_half_even(value * 1000000.0) / 1000000.0
+	return 0.0 if rounded == 0.0 else rounded
+
+static func _round_half_even(value: float) -> float:
+	var lower: float = floor(value)
+	var difference := value - lower
+	if difference > 0.5:
+		return lower + 1.0
+	if difference < 0.5:
+		return lower
+	return lower if fmod(lower, 2.0) == 0.0 else lower + 1.0
+
+static func _format_number(value: float) -> String:
+	if not is_finite(value):
+		return "0"
+	if value == 0.0:
+		return "0"
+	if value == floorf(value) and absf(value) <= 9007199254740992.0:
+		return str(int(value))
+	if abs(value) < 1000000000.0:
+		var scaled := int(_round_half_even(value * 1000000.0))
+		if scaled == 0:
+			return "0"
+		var negative := scaled < 0
+		var magnitude := -scaled if negative else scaled
+		var whole := magnitude / 1000000
+		var fraction := magnitude % 1000000
+		var sign_text := "-" if negative else ""
+		if fraction == 0:
+			return sign_text + str(whole)
+		return sign_text + str(whole) + "." + str(fraction).pad_zeros(6).rstrip("0")
+	return String.num(value, 14)
+
+class IdlePolicy extends RefCounted:
+	var _action_json: String
+
+	func _init(action_json: String) -> void:
+		_action_json = action_json
+
+	func decide(_observation) -> String:
+		return _action_json
+
+class ChaseAttackPolicy extends RefCounted:
+	var _stop_distance: float
+	var _adapter
+
+	func _init(stop_distance: float, adapter) -> void:
+		_stop_distance = stop_distance
+		_adapter = adapter
+
+	func decide(observation) -> String:
+		var root = JSON.parse_string(str(observation["json"]))
+		var player: Dictionary = root["player"]
+		var enemy: Dictionary = root["enemy"]
+		var dx := float(enemy["x"]) - float(player["x"])
+		var dz := float(enemy["z"]) - float(player["z"])
+		var distance := sqrt((dx * dx) + (dz * dz))
+		var move_x := 0.0
+		var move_z := 0.0
+		if distance > _stop_distance and distance > 0.000001:
+			move_x = dx / distance
+			move_z = dz / distance
+		return _adapter.format_action(move_x, move_z, true, false)

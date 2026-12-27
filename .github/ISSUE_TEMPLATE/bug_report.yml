@@ -35,11 +35,10 @@ body:
     attributes:
       label: Component
       options:
-        - addons/agent_play/Core
-        - addons/agent_play/Godot
-        - Fixture
+        - addons/agent_play runtime (GDScript)
+        - Fixture / headless runner / sandbox
         - mcp-server
-        - Tests / CI
+        - CI / compatibility
         - Docs
         - Other
     validations:
@@ -56,10 +55,9 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Godot, .NET SDK, Node.js and operating system.
+      description: Godot (standard or .NET build), Node.js and operating system.
       placeholder: |
-        Godot: 4.8 .NET
-        .NET SDK: 10.0.x
+        Godot: 4.8 standard
         Node.js: 22.x
         OS: Windows 11
     validations:

@@ -17,15 +17,3 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "chore(deps):"
-
-  # The root entry follows Godot.AgentPlay.sln, so it covers the test project too.
-  - package-ecosystem: "nuget"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-    commit-message:
-      prefix: "chore(deps):"
-    groups:
-      nuget:
-        patterns:
-          - "*"

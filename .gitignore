@@ -2,17 +2,15 @@
 .godot/
 *.translation
 /android/
+/docs/media/*.import
 
-# C# / .NET build output
+# Build output
 **/bin/
 !mcp-server/bin/
 **/obj/
-*.csproj.user
 *.csproj.old*
-*.sln.DotSettings.user
 *.suo
 *.user
-*.pdb
 
 # Node tooling
 node_modules/

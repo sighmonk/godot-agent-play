@@ -38,8 +38,10 @@ test("cli parses server options, env defaults and help", () => {
       "game",
       "--godot",
       "/opt/godot",
-      "--bridge-scene",
-      "res://Bridge.tscn",
+      "--adapter",
+      "res://AgentPlay/GameAdapter.gd",
+      "--runtime",
+      "res://addons/agent_play/agent_play_bridge_main.gd",
       "--replays-dir",
       "replays",
       "--verbose",
@@ -49,34 +51,48 @@ test("cli parses server options, env defaults and help", () => {
   assert.equal(parsed.command, "serve");
   assert.equal(parsed.projectDir, join(cwd, "game"));
   assert.equal(parsed.godotPath, "/opt/godot");
-  assert.equal(parsed.bridgeScene, "res://Bridge.tscn");
+  assert.equal(parsed.adapterPath, "res://AgentPlay/GameAdapter.gd");
+  assert.equal(parsed.runtimePath, "res://addons/agent_play/agent_play_bridge_main.gd");
+  assert.equal(parsed.bridgeScene, "");
   assert.equal(parsed.replaysDir, join(cwd, "replays"));
   assert.equal(parsed.verbose, true);
 
   const fromEnv = parseCliArgs(["--project", "game"], {
     cwd,
     env: {
-      AGENT_PLAY_BRIDGE_SCENE: "res://EnvBridge.tscn",
+      AGENT_PLAY_ADAPTER: "res://AgentPlay/EnvAdapter.gd",
       AGENT_PLAY_REPLAYS_DIR: "env-replays",
       GODOT_BIN: "env-godot",
     },
   });
   assert.equal(fromEnv.godotPath, "env-godot");
-  assert.equal(fromEnv.bridgeScene, "res://EnvBridge.tscn");
+  assert.equal(fromEnv.adapterPath, "res://AgentPlay/EnvAdapter.gd");
+  assert.equal(fromEnv.runtimePath, "");
   assert.equal(fromEnv.replaysDir, join(cwd, "env-replays"));
-  assert.equal(fromEnv.godotPath, "env-godot");
   assert.equal(fromEnv.projectDir, join(cwd, "game"));
 
   const defaults = parseCliArgs([], {
     cwd,
-    env: { AGENT_PLAY_BRIDGE_SCENE: "res://Default.tscn", GODOT_BIN: "godot-env" },
+    env: {
+      AGENT_PLAY_ADAPTER: "res://AgentPlay/Default.gd",
+      AGENT_PLAY_RUNTIME: "res://addons/agent_play/agent_play_bridge_main.gd",
+      GODOT_BIN: "godot-env",
+    },
   });
   assert.equal(defaults.command, "serve");
   assert.equal(defaults.projectDir, cwd);
   assert.equal(defaults.godotPath, "godot-env");
-  assert.equal(defaults.bridgeScene, "res://Default.tscn");
+  assert.equal(defaults.adapterPath, "res://AgentPlay/Default.gd");
+  assert.equal(defaults.runtimePath, "res://addons/agent_play/agent_play_bridge_main.gd");
   assert.equal(defaults.replaysDir, join(cwd, ".agent-play", "replays"));
   assert.deepEqual(defaults.godotArgs, []);
+
+  const sceneMode = parseCliArgs(["--bridge-scene", "res://AgentPlay/Bridge.tscn"], {
+    cwd,
+    env: {},
+  });
+  assert.equal(sceneMode.bridgeScene, "res://AgentPlay/Bridge.tscn");
+  assert.equal(sceneMode.adapterPath, "");
 
   const withGodotArgs = parseCliArgs(
     [
@@ -98,14 +114,64 @@ test("cli parses server options, env defaults and help", () => {
   assert.deepEqual(parseCliArgs(["--version"], { cwd, env: {} }), { command: "version" });
 });
 
-test("cli rejects missing bridge scene and invalid install invocation", () => {
+test("cli rejects invalid bridge selection and install invocations", () => {
   const cwd = tempDir("gap-cli-errors-");
   assert.throws(
     () => parseCliArgs(["--project", "game"], { cwd, env: {} }),
-    (error) => error instanceof CliError && /--bridge-scene is required/.test(error.message),
+    (error) => error instanceof CliError && /Provide --adapter/.test(error.message),
   );
   assert.throws(
-    () => parseCliArgs(["--unknown"], { cwd, env: { AGENT_PLAY_BRIDGE_SCENE: "res://B.tscn" } }),
+    () =>
+      parseCliArgs(
+        [
+          "--adapter",
+          "res://AgentPlay/GameAdapter.gd",
+          "--bridge-scene",
+          "res://AgentPlay/Bridge.tscn",
+        ],
+        { cwd, env: {} },
+      ),
+    (error) => error instanceof CliError && /mutually exclusive/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      parseCliArgs(
+        [
+          "--adapter",
+          "res://AgentPlay/GameAdapter.gd",
+          "--runtime",
+          "res://addons/agent_play/agent_play_bridge_main.gd",
+          "--bridge-scene",
+          "res://AgentPlay/Bridge.tscn",
+        ],
+        { cwd, env: {} },
+      ),
+    (error) => error instanceof CliError && /mutually exclusive|only valid with --adapter/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["--runtime", "res://addons/agent_play/agent_play_bridge_main.gd"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /--runtime requires --adapter/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      parseCliArgs(["--adapter", "AgentPlay/GameAdapter.gd"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /--adapter must be a res:\/\/ path/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      parseCliArgs(
+        [
+          "--adapter",
+          "res://AgentPlay/GameAdapter.gd",
+          "--runtime",
+          "addons/agent_play/agent_play_bridge_main.gd",
+        ],
+        { cwd, env: {} },
+      ),
+    (error) => error instanceof CliError && /--runtime must be a res:\/\/ path/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["--unknown"], { cwd, env: { AGENT_PLAY_ADAPTER: "res://Adapter.gd" } }),
     (error) => error instanceof CliError && /Unknown argument/.test(error.message),
   );
   assert.throws(
@@ -136,8 +202,10 @@ test("cli parses the config command for every supported client", () => {
         client,
         "--project",
         "game",
-        "--bridge-scene",
-        "res://Bridge.tscn",
+        "--adapter",
+        "res://AgentPlay/GameAdapter.gd",
+        "--runtime",
+        "res://addons/agent_play/agent_play_bridge_main.gd",
         "--godot",
         "/opt/godot",
         "--replays-dir",
@@ -153,7 +221,9 @@ test("cli parses the config command for every supported client", () => {
     assert.equal(parsed.command, "config");
     assert.equal(parsed.client, client);
     assert.equal(parsed.projectDir, join(cwd, "game"));
-    assert.equal(parsed.bridgeScene, "res://Bridge.tscn");
+    assert.equal(parsed.adapterPath, "res://AgentPlay/GameAdapter.gd");
+    assert.equal(parsed.runtimePath, "res://addons/agent_play/agent_play_bridge_main.gd");
+    assert.equal(parsed.bridgeScene, "");
     assert.equal(parsed.godotPath, "/opt/godot");
     assert.equal(parsed.replaysDir, join(cwd, "replays"));
     assert.deepEqual(parsed.godotArgs, ["--fixed-fps", "60"]);
@@ -162,16 +232,25 @@ test("cli parses the config command for every supported client", () => {
 
   const fromEnv = parseCliArgs(["config", "--client", "claude"], {
     cwd,
-    env: { AGENT_PLAY_BRIDGE_SCENE: "res://EnvBridge.tscn" },
+    env: { AGENT_PLAY_ADAPTER: "res://AgentPlay/EnvAdapter.gd" },
     nodePath: "custom-node",
   });
   assert.equal(fromEnv.client, "claude-code");
   assert.equal(fromEnv.projectDir, cwd);
-  assert.equal(fromEnv.bridgeScene, "res://EnvBridge.tscn");
+  assert.equal(fromEnv.adapterPath, "res://AgentPlay/EnvAdapter.gd");
+  assert.equal(fromEnv.runtimePath, "");
+  assert.equal(fromEnv.bridgeScene, "");
   assert.equal(fromEnv.godotPath, "");
   assert.equal(fromEnv.replaysDir, "");
   assert.deepEqual(fromEnv.godotArgs, []);
   assert.equal(fromEnv.nodePath, "custom-node");
+
+  const sceneConfig = parseCliArgs(["config", "--client", "cursor", "--bridge-scene", "res://Bridge.tscn"], {
+    cwd,
+    env: {},
+  });
+  assert.equal(sceneConfig.bridgeScene, "res://Bridge.tscn");
+  assert.equal(sceneConfig.adapterPath, "");
 
   assert.deepEqual(parseCliArgs(["config", "--help"], { cwd, env: {} }), { command: "help" });
   assert.throws(
@@ -184,7 +263,15 @@ test("cli parses the config command for every supported client", () => {
   );
   assert.throws(
     () => parseCliArgs(["config", "--client", "copilot"], { cwd, env: {} }),
-    (error) => error instanceof CliError && /--bridge-scene is required/.test(error.message),
+    (error) => error instanceof CliError && /Provide --adapter/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      parseCliArgs(
+        ["config", "--client", "copilot", "--adapter", "res://A.gd", "--bridge-scene", "res://B.tscn"],
+        { cwd, env: {} },
+      ),
+    (error) => error instanceof CliError && /mutually exclusive/.test(error.message),
   );
   assert.throws(
     () => parseCliArgs(["config", "--client", "copilot", "--bogus", "x"], { cwd, env: {} }),
@@ -210,7 +297,8 @@ test("cli parses the config command for every supported client", () => {
 test("client configs serialize the right schema and escape Windows paths", () => {
   const windows = {
     projectDir: "C:\\Games\\My Game",
-    bridgeScene: "res://AgentPlay/Bridge.tscn",
+    adapterPath: "res://AgentPlay/GameAdapter.gd",
+    runtimePath: "res://addons/agent_play/agent_play_bridge_main.gd",
     godotPath: "C:\\path\\to\\Godot_v4.8-stable_mono_win64_console.exe",
     replaysDir: "C:\\Games\\My Game\\.agent-play\\replays",
     nodePath: "C:\\Program Files\\nodejs\\node.exe",
@@ -219,8 +307,10 @@ test("client configs serialize the right schema and escape Windows paths", () =>
     CLI_PATH,
     "--project",
     windows.projectDir,
-    "--bridge-scene",
-    windows.bridgeScene,
+    "--adapter",
+    windows.adapterPath,
+    "--runtime",
+    windows.runtimePath,
     "--godot",
     windows.godotPath,
     "--replays-dir",
@@ -259,7 +349,7 @@ test("client configs serialize the right schema and escape Windows paths", () =>
   const minimal = buildClientConfig({
     client: "cursor",
     projectDir: "/games/demo",
-    bridgeScene: "res://Bridge.tscn",
+    adapterPath: "res://AgentPlay/GameAdapter.gd",
     nodePath: "node",
   });
   const server = JSON.parse(minimal.text).mcpServers[SERVER_KEY];
@@ -268,15 +358,29 @@ test("client configs serialize the right schema and escape Windows paths", () =>
     CLI_PATH,
     "--project",
     "/games/demo",
-    "--bridge-scene",
-    "res://Bridge.tscn",
+    "--adapter",
+    "res://AgentPlay/GameAdapter.gd",
   ]);
   assert.equal(server.type, undefined);
+
+  const sceneMode = buildClientConfig({
+    client: "cursor",
+    projectDir: "/games/demo",
+    bridgeScene: "res://AgentPlay/Bridge.tscn",
+    nodePath: "node",
+  });
+  assert.deepEqual(JSON.parse(sceneMode.text).mcpServers[SERVER_KEY].args, [
+    CLI_PATH,
+    "--project",
+    "/games/demo",
+    "--bridge-scene",
+    "res://AgentPlay/Bridge.tscn",
+  ]);
 
   const withGodotArgs = buildClientConfig({
     client: "cursor",
     projectDir: "/games/demo",
-    bridgeScene: "res://Bridge.tscn",
+    adapterPath: "res://AgentPlay/GameAdapter.gd",
     godotArgs: ["--fixed-fps", "60"],
     nodePath: "node",
   });
@@ -285,8 +389,8 @@ test("client configs serialize the right schema and escape Windows paths", () =>
     CLI_PATH,
     "--project",
     "/games/demo",
-    "--bridge-scene",
-    "res://Bridge.tscn",
+    "--adapter",
+    "res://AgentPlay/GameAdapter.gd",
     "--godot-arg",
     "--fixed-fps",
     "--godot-arg",
@@ -306,8 +410,8 @@ test("config command prints the client config to stdout and the target hint to s
       "vscode",
       "--project",
       projectDir,
-      "--bridge-scene",
-      "res://Fixture/FixtureBridge.tscn",
+      "--adapter",
+      "res://AgentPlay/GameAdapter.gd",
     ],
     { encoding: "utf8" },
   );
@@ -317,6 +421,7 @@ test("config command prints the client config to stdout and the target hint to s
   assert.equal(server.command, process.execPath);
   assert.equal(server.args[0], CLI_PATH);
   assert.equal(server.args[2], projectDir);
+  assert.equal(server.args[4], "res://AgentPlay/GameAdapter.gd");
   assert.match(ok.stderr, /\.vscode\/mcp\.json/);
 
   const codex = spawnSync(
@@ -328,8 +433,8 @@ test("config command prints the client config to stdout and the target hint to s
       "codex",
       "--project",
       projectDir,
-      "--bridge-scene",
-      "res://Fixture/FixtureBridge.tscn",
+      "--adapter",
+      "res://AgentPlay/GameAdapter.gd",
       "--node",
       "node",
     ],
@@ -341,7 +446,7 @@ test("config command prints the client config to stdout and the target hint to s
 
   const failed = spawnSync(
     process.execPath,
-    [binPath, "config", "--client", "nope", "--bridge-scene", "res://B.tscn"],
+    [binPath, "config", "--client", "nope", "--adapter", "res://AgentPlay/GameAdapter.gd"],
     { encoding: "utf8" },
   );
   assert.equal(failed.status, 1);
@@ -397,72 +502,70 @@ test("cli parses init-adapter options and rejects invalid invocations", () => {
   );
 });
 
-test("init-adapter writes the adapter scaffold and refuses overwrite without force", () => {
+test("init-adapter writes the GDScript adapter scaffold and refuses overwrite without force", () => {
   const projectDir = tempDir("gap-scaffold-");
   writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
   const result = initAdapter({ projectDir, name: "PlayerAdapter", force: false });
   assert.equal(result.className, "PlayerAdapter");
-  assert.equal(result.namespace, "AgentPlayAdapter");
   assert.equal(result.targetDir, join(projectDir, "AgentPlay"));
-  assert.equal(result.bridgeScene, "res://AgentPlay/Bridge.tscn");
-  assert.equal(result.adapterScriptPath, "res://AgentPlay/PlayerAdapter.cs");
-  assert.deepEqual(readdirSync(result.targetDir).sort(), [
-    "PlayerAdapter.cs",
-    "PlayerAdapterActionJson.cs",
-    "PlayerAdapterManifest.cs",
-    "README.md",
-  ]);
+  assert.equal(result.adapterPath, "res://AgentPlay/PlayerAdapter.gd");
+  assert.deepEqual(readdirSync(result.targetDir).sort(), ["PlayerAdapter.gd", "README.md"]);
   for (const file of result.files) {
     const text = readFileSync(file, "utf8");
     assert.ok(text.length > 0);
     assert.ok(!text.includes("\r"), `${file} should use LF line endings`);
   }
 
-  const adapter = readFileSync(join(result.targetDir, "PlayerAdapter.cs"), "utf8");
-  assert.match(adapter, /public partial class PlayerAdapter : Node, IAgentPlayAdapter/);
-  assert.match(adapter, /public string NormalizeAction\(string actionJson\)/);
-  assert.match(adapter, /public void ApplyAction\(string normalizedActionJson\)/);
-  assert.match(adapter, /public AgentPlayObservation Observe\(long tick\)/);
-  assert.match(adapter, /public IAgentPlayPolicy CreatePolicy\(string name, string\? optionsJson\)/);
-  assert.match(adapter, /public override void _PhysicsProcess\(double delta\)/);
-  assert.match(adapter, /\/\/ TODO: reset all gameplay state/);
-  assert.match(adapter, /ProcessMode = ProcessModeEnum\.Pausable/);
+  const adapter = readFileSync(join(result.targetDir, "PlayerAdapter.gd"), "utf8");
+  assert.match(adapter, /^extends Node\n/);
+  assert.match(adapter, /func get_manifest\(\) -> Dictionary:/);
+  assert.match(adapter, /func is_run_active\(\) -> bool:/);
+  assert.match(adapter, /func start_run\(run_seed: int\) -> void:/);
+  assert.match(adapter, /func normalize_action\(action_json: String\) -> Dictionary:/);
+  assert.match(adapter, /func apply_action\(normalized_action_json: String\) -> void:/);
+  assert.match(adapter, /func observe\(tick: int\) -> Dictionary:/);
+  assert.match(adapter, /func create_policy\(policy_name: String, options_json\) -> Dictionary:/);
+  assert.match(adapter, /func _physics_process\(_delta: float\) -> void:/);
+  assert.match(adapter, /# TODO: reset all gameplay state deterministically/);
+  assert.match(adapter, /Node\.PROCESS_MODE_PAUSABLE/);
+  assert.ok(!adapter.includes("using Godot"), "scaffold must be standalone GDScript");
 
-  const manifest = readFileSync(join(result.targetDir, "PlayerAdapterManifest.cs"), "utf8");
-  assert.match(manifest, /private const string ActionSchema = """/);
-  assert.match(manifest, /private const string ObservationSchema = """/);
-  assert.match(manifest, /new\("state", AgentPlayMetricKind\.Text/);
-  assert.match(manifest, /new\("time", AgentPlayMetricKind\.Number/);
-  assert.match(manifest, /new\("idle",/);
-  assert.match(manifest, /"idle-2s"/);
-  assert.match(manifest, /defaultPolicy: "idle"/);
+  assert.match(adapter, /"name": "my_game"/);
+  assert.match(adapter, /"actionSchema": JSON\.parse_string\(ACTION_SCHEMA\)/);
+  assert.match(adapter, /"observationSchema": JSON\.parse_string\(OBSERVATION_SCHEMA\)/);
+  assert.match(adapter, /"name": "state", "kind": "text"/);
+  assert.match(adapter, /"name": "time", "kind": "number"/);
+  assert.match(adapter, /"name": "idle"/);
+  assert.match(adapter, /"id": "idle-2s"/);
+  assert.match(adapter, /"defaultPolicy": "idle"/);
 
   const readme = readFileSync(join(result.targetDir, "README.md"), "utf8");
-  assert.match(readme, /res:\/\/addons\/agent_play\/Godot\/AgentPlayBridge\.cs/);
-  assert.match(readme, /res:\/\/AgentPlay\/PlayerAdapter\.cs/);
+  assert.match(readme, /--adapter res:\/\/AgentPlay\/PlayerAdapter\.gd/);
+  assert.match(readme, /agent_play_bridge_main\.gd/);
+  assert.match(readme, /res:\/\/addons\/agent_play\/agent_play_bridge\.gd/);
   assert.match(readme, /res:\/\/AgentPlay\/Bridge\.tscn/);
-  assert.match(readme, /--fixed-fps 60/);
+  assert.match(readme, /agent_play_runner_main\.gd/);
   assert.match(readme, /save_replay/);
   assert.match(readme, /firstDifference: null/);
 
-  const adapterPath = join(result.targetDir, "PlayerAdapter.cs");
-  writeFileSync(adapterPath, "// local edit");
+  const adapterPath = join(result.targetDir, "PlayerAdapter.gd");
+  writeFileSync(adapterPath, "# local edit");
   assert.throws(
     () => initAdapter({ projectDir, name: "PlayerAdapter", force: false }),
     (error) => error instanceof ScaffoldError && /--force/.test(error.message),
   );
-  assert.equal(readFileSync(adapterPath, "utf8"), "// local edit");
+  assert.equal(readFileSync(adapterPath, "utf8"), "# local edit");
   initAdapter({ projectDir, name: "PlayerAdapter", force: true });
-  assert.match(readFileSync(adapterPath, "utf8"), /class PlayerAdapter/);
+  assert.match(readFileSync(adapterPath, "utf8"), /"description": "GDScript PlayerAdapter adapter scaffold/);
 
   const defaultProject = tempDir("gap-scaffold-default-");
   writeFileSync(join(defaultProject, "project.godot"), "config_version=5\n");
   const defaultResult = initAdapter({ projectDir: defaultProject });
   assert.equal(defaultResult.className, "GameAdapter");
-  assert.ok(existsSync(join(defaultProject, "AgentPlay", "GameAdapter.cs")));
+  assert.ok(existsSync(join(defaultProject, "AgentPlay", "GameAdapter.gd")));
 });
 
-test("init-adapter validates the project and the C# class name", () => {
+test("init-adapter validates the project and the GDScript identifier", () => {
   const notProject = tempDir("gap-scaffold-empty-");
   assert.throws(
     () => initAdapter({ projectDir: notProject }),
@@ -470,10 +573,10 @@ test("init-adapter validates the project and the C# class name", () => {
   );
   const projectDir = tempDir("gap-scaffold-invalid-");
   writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
-  for (const name of ["1Bad", "Bad Name", "class", ""]) {
+  for (const name of ["1Bad", "Bad Name", "class", "func", ""]) {
     assert.throws(
       () => initAdapter({ projectDir, name }),
-      (error) => error instanceof ScaffoldError && /Invalid adapter class name/.test(error.message),
+      (error) => error instanceof ScaffoldError && /Invalid adapter name/.test(error.message),
     );
   }
   assert.ok(!existsSync(join(projectDir, "AgentPlay")));
@@ -490,9 +593,10 @@ test("init-adapter command prints next steps and exits non-zero on errors", () =
   );
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(ok.stdout, /Created MyAdapter adapter scaffold/);
-  assert.match(ok.stdout, /AgentPlayBridge\.cs/);
+  assert.match(ok.stdout, /--adapter res:\/\/AgentPlay\/MyAdapter\.gd/);
+  assert.match(ok.stdout, /agent_play_bridge\.gd/);
   assert.match(ok.stdout, /res:\/\/AgentPlay\/Bridge\.tscn/);
-  assert.ok(existsSync(join(projectDir, "AgentPlay", "MyAdapter.cs")));
+  assert.ok(existsSync(join(projectDir, "AgentPlay", "MyAdapter.gd")));
 
   const again = spawnSync(
     process.execPath,
@@ -543,10 +647,12 @@ test("install-addon copies the addon, refuses overwrite and supports force", () 
   writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
   const result = installAddon({ projectDir, force: false });
   assert.equal(result.target, join(projectDir, "addons", "agent_play"));
-  assert.ok(existsSync(join(result.target, "Core", "AgentPlayAdapter.cs")));
-  assert.ok(existsSync(join(result.target, "Godot", "AgentPlayBridge.cs")));
-  assert.ok(existsSync(join(result.target, "Core", "AgentPlayProtocol.cs.uid")));
-  assert.ok(existsSync(join(PACKAGE_ROOT, "addons", "agent_play", "Core", "AgentPlayProtocol.cs")));
+  assert.ok(existsSync(join(result.target, "agent_play_bridge.gd")));
+  assert.ok(existsSync(join(result.target, "agent_play_bridge_main.gd")));
+  assert.ok(existsSync(join(result.target, "agent_play_runner_main.gd")));
+  assert.ok(existsSync(join(result.target, "agent_play_harness.gd")));
+  assert.ok(existsSync(join(PACKAGE_ROOT, "addons", "agent_play", "agent_play_bridge_main.gd")));
+  assert.ok(!existsSync(join(result.target, "Godot")));
 
   writeFileSync(join(projectDir, "addons", "agent_play", "local-marker.txt"), "stale");
   assert.throws(
@@ -557,7 +663,7 @@ test("install-addon copies the addon, refuses overwrite and supports force", () 
 
   installAddon({ projectDir, force: true });
   assert.ok(!existsSync(join(projectDir, "addons", "agent_play", "local-marker.txt")));
-  assert.ok(existsSync(join(projectDir, "addons", "agent_play", "Core", "AgentPlayAdapter.cs")));
+  assert.ok(existsSync(join(projectDir, "addons", "agent_play", "agent_play_bridge.gd")));
 
   const notProject = tempDir("gap-install-empty-");
   assert.throws(

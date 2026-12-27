@@ -1,6 +1,0 @@
-[gd_scene format=3 uid="uid://bnj78ohe0rr7e"]
-
-[ext_resource type="Script" uid="uid://8cc4vssp5ns3" path="res://Fixture/FixtureSandbox.cs" id="1_echka"]
-
-[node name="FixtureSandbox" type="Node" unique_id=297448257]
-script = ExtResource("1_echka")

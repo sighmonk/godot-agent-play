@@ -1,5 +1,8 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import {
   BRIDGE_CLOSE_GRACE_MS,
   BRIDGE_PREFIX,
@@ -7,8 +10,13 @@ import {
   PROTOCOL_VERSION,
 } from "./protocol.js";
 
+const PACKAGE_BRIDGE_MAIN = fileURLToPath(
+  new URL("../../addons/agent_play/agent_play_bridge_main.gd", import.meta.url),
+);
+
 /**
- * Client for the Godot headless bridge process. Godot runs the adapter's bridge scene and speaks
+ * Client for the Godot headless bridge process. Godot runs the runtime launcher (no-addon by
+ * default, or the addon launcher pinned with --runtime) or an authored bridge scene, and speaks
  * the line protocol on stdin/stdout: requests are JSON lines with an id and cmd, responses are
  * `@agent-play {...}` JSON lines; other stdout lines are game logs and kept for error context.
  */
@@ -16,7 +24,9 @@ export class AgentPlayBridge {
   constructor(options) {
     this.projectDir = options.projectDir;
     this.godotPath = options.godotPath;
-    this.bridgeScene = options.bridgeScene;
+    this.bridgeScene = options.bridgeScene ?? "";
+    this.adapterPath = options.adapterPath ?? "";
+    this.runtimePath = options.runtimePath ?? "";
     this.godotArgs = Array.isArray(options.godotArgs) ? options.godotArgs.slice() : [];
     this.verbose = Boolean(options.verbose);
     this.child = null;
@@ -53,18 +63,51 @@ export class AgentPlayBridge {
       : "";
   }
 
+  describeTarget() {
+    if (this.adapterPath) {
+      const runtime = this.runtimePath ? `addon ${this.runtimePath}` : "bundled package runtime";
+      return `adapter: ${this.adapterPath}, runtime: ${runtime}`;
+    }
+    return `scene: ${this.bridgeScene}`;
+  }
+
+  buildGodotArgs() {
+    const args = ["--headless", "--path", this.projectDir, ...this.godotArgs];
+    if (!this.adapterPath) {
+      args.push(this.bridgeScene);
+      return args;
+    }
+    let scriptPath = PACKAGE_BRIDGE_MAIN;
+    if (this.runtimePath) {
+      const relative = this.runtimePath.slice("res://".length);
+      scriptPath = resolve(this.projectDir, relative);
+      if (!existsSync(scriptPath)) {
+        throw new Error(
+          `Agent play addon runtime not found at ${scriptPath} (${this.runtimePath}). ` +
+            "Install it with godot-agent-play install-addon <project>.",
+        );
+      }
+    }
+    args.push("--script", scriptPath, "--", `--adapter=${this.adapterPath}`);
+    return args;
+  }
+
   spawnBridge() {
     this.closing = false;
     this.outputTail = [];
-    const child = spawn(
-      this.godotPath,
-      ["--headless", "--path", this.projectDir, ...this.godotArgs, this.bridgeScene],
-      {
-        cwd: this.projectDir,
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-      },
-    );
+    let godotArgs;
+    try {
+      godotArgs = this.buildGodotArgs();
+    } catch (error) {
+      this.ready = Promise.reject(error);
+      this.ready.catch(() => {});
+      return;
+    }
+    const child = spawn(this.godotPath, godotArgs, {
+      cwd: this.projectDir,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
     this.child = child;
     this.ready = new Promise((resolveReady, rejectReady) => {
       this.readyResolve = resolveReady;
@@ -76,7 +119,7 @@ export class AgentPlayBridge {
       this.fail(
         new Error(
           `Agent play bridge did not become ready within ${BRIDGE_READY_TIMEOUT_MS} ms ` +
-            `(godot: ${this.godotPath}, scene: ${this.bridgeScene}).${this.tailText()}`,
+            `(godot: ${this.godotPath}, ${this.describeTarget()}).${this.tailText()}`,
         ),
       );
       this.kill();
@@ -130,9 +173,9 @@ export class AgentPlayBridge {
       return;
     }
     if (message.ready === false) {
-      this.fail(
-        new Error(`Agent play bridge failed to start: ${message.error ?? "unknown error"}.${this.tailText()}`),
-      );
+      const detail = message.error ?? "unknown error";
+      const suffix = detail.endsWith(".") ? "" : ".";
+      this.fail(new Error(`Agent play bridge failed to start: ${detail}${suffix}${this.tailText()}`));
       this.kill();
       return;
     }
