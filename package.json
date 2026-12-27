@@ -5,6 +5,14 @@
   "type": "module",
   "license": "MIT",
   "author": "Sajmon Koniec",
+  "homepage": "https://github.com/sighmonk/godot-agent-play#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sighmonk/godot-agent-play.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sighmonk/godot-agent-play/issues"
+  },
   "engines": {
     "node": ">=22"
   },

@@ -2,7 +2,8 @@
 
 `godot-agent-play` is local development tooling. It runs the game headlessly inside your project
 and exposes a stdio MCP server to a local agent client; it is not a service and has no
-authentication layer.
+authentication layer. To report a vulnerability, follow the private process in
+[SECURITY.md](../SECURITY.md) instead of opening a public issue.
 
 ## Scope and trust model
 
