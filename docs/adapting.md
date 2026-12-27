@@ -120,6 +120,24 @@ Conditions are boolean expressions over manifest metrics:
 
 Examples: `"time >= 2 or state != \"Running\""`, `"kills >= 3 and enemyHealth <= 0"`.
 
+## Installing and updating
+
+Pick one distribution method so the addon version stays pinned:
+
+- **Installer copy:** copy the addon from a checked-out release of this repository with
+  `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or `godot-agent-play
+  install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an existing copy.
+  Commit the resulting `addons/agent_play/` in your game repository or track it through your
+  dependency mechanism.
+- **Submodule/subtree:** add this repository as a git submodule or vendor copy at a pinned
+  tag/commit and expose `addons/agent_play` in your project (or copy it into your `addons/`
+  folder); update the pin deliberately and re-run the bridge checks.
+
+Do not mix an addon version with an incompatible MCP server protocol version: update both from the
+same repository revision and confirm the bridge handshake reports the expected `protocolVersion`
+(currently `1`). After updating, rebuild, run your sandbox/runner checks and `list_scenarios` +
+one replay save/load through the MCP server.
+
 ## Authoring the bridge scene
 
 Do not create or edit `.tscn` files by hand; Godot owns scenes. In the Godot editor:
@@ -162,8 +180,9 @@ prints `OBS <observation json>` per captured observation, then `DONE ...` and ex
 ## Fixture sandbox
 
 `Fixture/FixtureSandbox.cs` (scene `Fixture/FixtureSandbox.tscn`) checks seeded determinism, action
-normalization, pause/resume, batch vs single stepping parity, scenario execution, condition
-evaluation and replay build/verify without the MCP server:
+normalization, pause/resume, batch vs single stepping parity, 10 repeated runs with identical
+canonical traces, scenario execution, condition evaluation and replay build/verify without the MCP
+server:
 
 ```powershell
 godot --headless --path . res://Fixture/FixtureSandbox.tscn

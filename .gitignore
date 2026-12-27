@@ -20,7 +20,6 @@ npm-debug.log*
 
 # Local agent play runs, saved replays and MCP server artifacts
 .agent-play/
-.bot/
 .mcp/
 
 # Local environment files (never commit secrets)
