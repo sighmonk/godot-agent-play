@@ -40,6 +40,8 @@ godot --headless --path . --script res://Fixture/FixtureSandbox.gd
 godot --headless --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://Fixture/FixtureAdapter.gd --scenario=idle-2s
 godot --headless --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://Fixture/FixtureAdapter.gd --scenario=first-kill
 
+node mcp-server/scripts/benchmark.mjs --smoke
+
 node --test mcp-server/test/unit.test.mjs
 node --test mcp-server/test/integration.test.mjs
 ```

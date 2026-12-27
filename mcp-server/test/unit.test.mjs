@@ -88,6 +88,14 @@ import {
   validateArchiveLayout,
   validateRelease,
 } from "../scripts/release.mjs";
+import {
+  BenchmarkError,
+  evaluateThresholds,
+  formatBenchmarkReport,
+  parseBenchmarkArgs,
+  SMOKE_THRESHOLDS,
+  usage as benchmarkUsage,
+} from "../scripts/benchmark.mjs";
 
 const tempDirs = [];
 
@@ -4778,4 +4786,187 @@ test("validateManifest rejects malformed manifest edge cases", () => {
       scenarios: [],
     }),
   );
+});
+
+test("benchmark cli parses options and rejects invalid invocations", () => {
+  const cwd = tempDir("gap-bench-cli-");
+  const defaults = parseBenchmarkArgs([], { cwd, env: { GODOT_BIN: "env-godot" } });
+  assert.equal(defaults.command, "benchmark");
+  assert.equal(defaults.projectDir, PACKAGE_ROOT);
+  assert.equal(defaults.adapterPath, "res://Fixture/FixtureAdapter.gd");
+  assert.equal(defaults.godotPath, "env-godot");
+  assert.equal(defaults.seed, 24301);
+  assert.equal(defaults.stepTicks, 1200);
+  assert.equal(defaults.stepBatches, 2);
+  assert.equal(defaults.runUntilTicks, 1800);
+  assert.equal(defaults.replayTicks, 7200);
+  assert.equal(defaults.observeIterations, 100);
+  assert.equal(defaults.manifestIterations, 50);
+  assert.equal(defaults.realtime, false);
+  assert.equal(defaults.smoke, false);
+  assert.equal(defaults.json, false);
+
+  const parsed = parseBenchmarkArgs(
+    [
+      "--project",
+      "game",
+      "--adapter",
+      "res://Fixture/FixtureAdapter.gd",
+      "--runtime",
+      "res://addons/agent_play/agent_play_bridge_main.gd",
+      "--godot",
+      "custom-godot",
+      "--godot-arg=--fixed-fps",
+      "--godot-arg",
+      "60",
+      "--seed",
+      "7",
+      "--step-ticks=120",
+      "--step-batches",
+      "3",
+      "--run-until-ticks",
+      "600",
+      "--replay-ticks=1200",
+      "--observe-iterations=10",
+      "--manifest-iterations",
+      "5",
+      "--realtime",
+      "--smoke",
+      "--json",
+    ],
+    { cwd, env: {} },
+  );
+  assert.equal(parsed.projectDir, resolve(cwd, "game"));
+  assert.equal(parsed.runtimePath, "res://addons/agent_play/agent_play_bridge_main.gd");
+  assert.equal(parsed.godotPath, "custom-godot");
+  assert.deepEqual(parsed.godotArgs, ["--fixed-fps", "60"]);
+  assert.equal(parsed.seed, 7);
+  assert.equal(parsed.stepTicks, 120);
+  assert.equal(parsed.stepBatches, 3);
+  assert.equal(parsed.runUntilTicks, 600);
+  assert.equal(parsed.replayTicks, 1200);
+  assert.equal(parsed.observeIterations, 10);
+  assert.equal(parsed.manifestIterations, 5);
+  assert.equal(parsed.realtime, true);
+  assert.equal(parsed.smoke, true);
+  assert.equal(parsed.json, true);
+
+  assert.deepEqual(parseBenchmarkArgs(["--help"]), { command: "help" });
+  for (const flag of ["--step-ticks", "--step-batches", "--run-until-ticks", "--replay-ticks", "--observe-iterations"]) {
+    assert.ok(benchmarkUsage().includes(flag), `benchmark usage should mention ${flag}`);
+  }
+  assert.ok(benchmarkUsage().includes("--smoke"));
+  assert.ok(benchmarkUsage().includes("--realtime"));
+
+  const invalidInvocations = [
+    [["--bogus"], /Unknown benchmark option/],
+    [["extra"], /Unexpected benchmark argument/],
+    [["--project"], /requires a value/],
+    [["--godot-arg"], /requires a value/],
+    [["--step-ticks", "0"], /between 1 and 1200/],
+    [["--step-ticks", "1201"], /between 1 and 1200/],
+    [["--step-batches", "21"], /between 1 and 20/],
+    [["--run-until-ticks", "3601"], /between 1 and 3600/],
+    [["--replay-ticks", "7201"], /between 1 and 7200/],
+    [["--observe-iterations", "0"], /between 1 and 1000/],
+    [["--manifest-iterations", "1001"], /between 0 and 1000/],
+    [["--seed", "-1"], /non-negative safe integer/],
+    [["--seed", "abc"], /non-negative safe integer/],
+    [["--adapter", "Fixture/FixtureAdapter.gd"], /res:\/\/ path/],
+    [["--runtime", "addons/agent_play/agent_play_bridge_main.gd"], /res:\/\/ path/],
+  ];
+  for (const [argv, pattern] of invalidInvocations) {
+    assert.throws(
+      () => parseBenchmarkArgs(argv, { cwd, env: { GODOT_BIN: "env-godot" } }),
+      (error) => error instanceof BenchmarkError && pattern.test(error.message),
+      `invalid benchmark args: ${argv.join(" ")}`,
+    );
+  }
+});
+
+test("benchmark thresholds are generous and report formatting is readable", () => {
+  for (const value of Object.values(SMOKE_THRESHOLDS)) {
+    assert.ok(Number.isFinite(value) && value > 0);
+  }
+  assert.ok(SMOKE_THRESHOLDS.stepArrayTps <= 100);
+  assert.ok(SMOKE_THRESHOLDS.runUntilTps <= 50);
+  assert.ok(SMOKE_THRESHOLDS.replayVerifyTps <= 50);
+  const sampleReport = {
+    command: "benchmark",
+    ok: true,
+    mode: "fast",
+    godotArgs: ["--fixed-fps", "60"],
+    projectDir: PACKAGE_ROOT,
+    adapterPath: "res://Fixture/FixtureAdapter.gd",
+    seed: 24301,
+    smoke: true,
+    startupMs: 500,
+    manifest: { iterations: 50, totalMs: 5, meanMs: 0.1, p95Ms: 0.2 },
+    observe: { iterations: 100, meanMs: 0.1, p50Ms: 0.1, p95Ms: 0.2 },
+    stepArray: { batches: 2, batchTicks: 1200, ticks: 2400, totalMs: 120, ticksPerSecond: 20000 },
+    stepRepeated: { batches: 2, batchTicks: 1200, ticks: 2400, totalMs: 40, ticksPerSecond: 60000 },
+    runUntil: {
+      policy: "chase_attack",
+      condition: "tick >= 1800",
+      ticks: 1800,
+      wallMs: 90,
+      bridgeElapsedMs: 80,
+      ticksPerSecond: 20000,
+      outcome: "condition",
+    },
+    replay: { setupTicks: 7200, setupMs: 120, ticks: 7200, wallMs: 150, ticksPerSecond: 48000, bytes: 1500000 },
+    replayVerify: { ticks: 7200, observations: 7201, wallMs: 500, ticksPerSecond: 14400, matches: true },
+    memory: {
+      heapUsedBefore: 6 * 1024 * 1024,
+      heapUsedAfter: 12 * 1024 * 1024,
+      heapUsedDelta: 6 * 1024 * 1024,
+      heapUsedAfterGc: null,
+      rssBefore: 40 * 1024 * 1024,
+      rssAfter: 50 * 1024 * 1024,
+      rssDelta: 10 * 1024 * 1024,
+      externalBefore: 2 * 1024 * 1024,
+      externalAfter: 2 * 1024 * 1024,
+      replayBytes: 1500000,
+    },
+    nodeCpu: { userMs: 10, systemMs: 2 },
+    thresholds: evaluateThresholds(
+      {
+        stepArray: { ticksPerSecond: 20000 },
+        stepRepeated: { ticksPerSecond: 60000 },
+        runUntil: { ticksPerSecond: 20000 },
+        replay: { ticksPerSecond: 48000 },
+        replayVerify: { ticksPerSecond: 14400 },
+        observe: { meanMs: 0.1 },
+      },
+      SMOKE_THRESHOLDS,
+    ),
+  };
+  assert.equal(sampleReport.thresholds.ok, true);
+  assert.equal(sampleReport.thresholds.checks.length, 6);
+  assert.deepEqual(
+    sampleReport.thresholds.checks.map((check) => check.name),
+    ["stepArrayTps", "stepRepeatedTps", "runUntilTps", "replayTps", "replayVerifyTps", "observeMeanMs"],
+  );
+  const failing = evaluateThresholds(
+    {
+      ...sampleReport,
+      replayVerify: { ticksPerSecond: SMOKE_THRESHOLDS.replayVerifyTps - 1 },
+      observe: { meanMs: SMOKE_THRESHOLDS.observeMeanMs + 1 },
+    },
+    SMOKE_THRESHOLDS,
+  );
+  assert.equal(failing.ok, false);
+  assert.deepEqual(
+    failing.checks.filter((check) => !check.ok).map((check) => check.name),
+    ["replayVerifyTps", "observeMeanMs"],
+  );
+  const text = formatBenchmarkReport(sampleReport);
+  assert.match(text, /godot-agent-play benchmark/);
+  assert.match(text, /mode=fast seed=24301/);
+  assert.match(text, /step array: 2400 ticks in 120 ms \(20000 ticks\/s\)/);
+  assert.match(text, /run_until chase_attack: 1800 ticks/);
+  assert.match(text, /replay_verify: 7200 ticks in 500 ms \(14400 ticks\/s, matches=true\)/);
+  assert.match(text, /PASS threshold stepArrayTps: 20000 \(>= 50\)/);
+  assert.match(text, /PASS threshold observeMeanMs: 0.1 \(<= 100\)/);
+  assert.match(text, /PASS benchmark smoke thresholds/);
 });

@@ -81,6 +81,18 @@ var _move_x := 0.0
 var _move_z := 0.0
 var _attack_requested := false
 var _previous_pause := false
+var _parser := JSON.new()
+var _has_normalized_cache := false
+var _last_normalized_input := ""
+var _last_normalized_ok := false
+var _last_normalized_value := ""
+var _last_normalized_error := ""
+var _has_applied_cache := false
+var _last_applied_input := ""
+var _cached_move_x := 0.0
+var _cached_move_z := 0.0
+var _cached_attack := false
+var _cached_pause := false
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_PAUSABLE
@@ -121,42 +133,63 @@ func release_inputs() -> void:
 	_previous_pause = false
 
 func normalize_action(action_json: String) -> Dictionary:
+	if _has_normalized_cache and action_json == _last_normalized_input:
+		if _last_normalized_ok:
+			return {"ok": true, "value": _last_normalized_value}
+		return {"ok": false, "error": _last_normalized_error}
+	var result := _normalize_action_uncached(action_json)
+	_has_normalized_cache = true
+	_last_normalized_input = action_json
+	if bool(result.get("ok", false)):
+		_last_normalized_ok = true
+		_last_normalized_value = str(result.get("value", ""))
+		_last_normalized_error = ""
+	else:
+		_last_normalized_ok = false
+		_last_normalized_value = ""
+		_last_normalized_error = str(result.get("error", ""))
+	return result
+
+func _normalize_action_uncached(action_json: String) -> Dictionary:
 	if action_json.strip_edges() == "":
 		return {"ok": false, "error": "Action must be a JSON object."}
-	var parser := JSON.new()
-	if parser.parse(action_json) != OK:
-		return {"ok": false, "error": "Action is not valid JSON: " + parser.get_error_message()}
-	var root = parser.data
+	if _parser.parse(action_json) != OK:
+		return {"ok": false, "error": "Action is not valid JSON: " + _parser.get_error_message()}
+	var root = _parser.data
 	if typeof(root) != TYPE_DICTIONARY:
 		return {"ok": false, "error": "Action must be a JSON object."}
 	var move_x := 0.0
 	var move_z := 0.0
 	var attack := false
 	var pause := false
-	for key in root.keys():
+	for key in root:
 		var property_name := str(key)
 		var value = root[key]
 		match property_name:
 			"moveX":
-				var move_x_result := _read_bounded_number(value, "moveX")
-				if not bool(move_x_result["ok"]):
-					return move_x_result
-				move_x = float(move_x_result["value"])
+				if typeof(value) != TYPE_FLOAT and typeof(value) != TYPE_INT:
+					return {"ok": false, "error": "Action field 'moveX' must be a finite number."}
+				move_x = float(value)
+				if not is_finite(move_x):
+					return {"ok": false, "error": "Action field 'moveX' must be a finite number."}
+				if move_x < -1.0 or move_x > 1.0:
+					return {"ok": false, "error": "Action field 'moveX' must be between -1 and 1."}
 			"moveZ":
-				var move_z_result := _read_bounded_number(value, "moveZ")
-				if not bool(move_z_result["ok"]):
-					return move_z_result
-				move_z = float(move_z_result["value"])
+				if typeof(value) != TYPE_FLOAT and typeof(value) != TYPE_INT:
+					return {"ok": false, "error": "Action field 'moveZ' must be a finite number."}
+				move_z = float(value)
+				if not is_finite(move_z):
+					return {"ok": false, "error": "Action field 'moveZ' must be a finite number."}
+				if move_z < -1.0 or move_z > 1.0:
+					return {"ok": false, "error": "Action field 'moveZ' must be between -1 and 1."}
 			"attack":
-				var attack_result := _read_boolean(value, "attack")
-				if not bool(attack_result["ok"]):
-					return attack_result
-				attack = bool(attack_result["value"])
+				if typeof(value) != TYPE_BOOL:
+					return {"ok": false, "error": "Action field 'attack' must be a boolean."}
+				attack = bool(value)
 			"pause":
-				var pause_result := _read_boolean(value, "pause")
-				if not bool(pause_result["ok"]):
-					return pause_result
-				pause = bool(pause_result["value"])
+				if typeof(value) != TYPE_BOOL:
+					return {"ok": false, "error": "Action field 'pause' must be a boolean."}
+				pause = bool(value)
 			_:
 				return {"ok": false, "error": "Unknown action field '%s'." % property_name}
 	var length_squared := (move_x * move_x) + (move_z * move_z)
@@ -171,16 +204,22 @@ func normalize_action(action_json: String) -> Dictionary:
 func apply_action(normalized_action_json: String) -> void:
 	if not _run_active or normalized_action_json.strip_edges() == "":
 		return
-	var root = JSON.parse_string(normalized_action_json)
-	if typeof(root) != TYPE_DICTIONARY:
-		return
-	_move_x = float(root.get("moveX", 0.0))
-	_move_z = float(root.get("moveZ", 0.0))
-	_attack_requested = bool(root.get("attack", false))
-	var pause := bool(root.get("pause", false))
-	if pause and not _previous_pause:
+	if not _has_applied_cache or normalized_action_json != _last_applied_input:
+		var root = JSON.parse_string(normalized_action_json)
+		if typeof(root) != TYPE_DICTIONARY:
+			return
+		_cached_move_x = float(root.get("moveX", 0.0))
+		_cached_move_z = float(root.get("moveZ", 0.0))
+		_cached_attack = bool(root.get("attack", false))
+		_cached_pause = bool(root.get("pause", false))
+		_last_applied_input = normalized_action_json
+		_has_applied_cache = true
+	_move_x = _cached_move_x
+	_move_z = _cached_move_z
+	_attack_requested = _cached_attack
+	if _cached_pause and not _previous_pause:
 		_run_running = not _run_running
-	_previous_pause = pause
+	_previous_pause = _cached_pause
 
 func observe(tick: int) -> Dictionary:
 	var ticks_per_second: int = max(1, Engine.physics_ticks_per_second)
@@ -216,6 +255,12 @@ func observe(tick: int) -> Dictionary:
 			"distance": distance,
 		},
 		"texts": {"state": state},
+		"view": {
+			"playerX": player_x,
+			"playerZ": player_z,
+			"enemyX": enemy_x,
+			"enemyZ": enemy_z,
+		},
 	}
 
 func create_policy(policy_name: String, options_json) -> Dictionary:
@@ -315,21 +360,6 @@ static func _enemy_offset(seed_value: int, index: int) -> float:
 	var slot := (seed_value + index) % ENEMY_OFFSETS.size()
 	return float(ENEMY_OFFSETS[slot])
 
-static func _read_bounded_number(value, field_name: String) -> Dictionary:
-	if typeof(value) != TYPE_FLOAT and typeof(value) != TYPE_INT:
-		return {"ok": false, "error": "Action field '%s' must be a finite number." % field_name}
-	var number := float(value)
-	if not is_finite(number):
-		return {"ok": false, "error": "Action field '%s' must be a finite number." % field_name}
-	if number < -1.0 or number > 1.0:
-		return {"ok": false, "error": "Action field '%s' must be between -1 and 1." % field_name}
-	return {"ok": true, "value": number}
-
-static func _read_boolean(value, field_name: String) -> Dictionary:
-	if typeof(value) != TYPE_BOOL:
-		return {"ok": false, "error": "Action field '%s' must be a boolean." % field_name}
-	return {"ok": true, "value": bool(value)}
-
 static func _parse_chase_options(options_json) -> Dictionary:
 	var stop_distance := DEFAULT_STOP_DISTANCE
 	if options_json == null or str(options_json).strip_edges() == "":
@@ -424,11 +454,18 @@ class ChaseAttackPolicy extends RefCounted:
 		_adapter = adapter
 
 	func decide(observation) -> String:
-		var root = JSON.parse_string(str(observation["json"]))
-		var player: Dictionary = root["player"]
-		var enemy: Dictionary = root["enemy"]
-		var dx := float(enemy["x"]) - float(player["x"])
-		var dz := float(enemy["z"]) - float(player["z"])
+		var dx := 0.0
+		var dz := 0.0
+		var view = observation.get("view", null)
+		if typeof(view) == TYPE_DICTIONARY:
+			dx = float(view["enemyX"]) - float(view["playerX"])
+			dz = float(view["enemyZ"]) - float(view["playerZ"])
+		else:
+			var root = JSON.parse_string(str(observation["json"]))
+			var player: Dictionary = root["player"]
+			var enemy: Dictionary = root["enemy"]
+			dx = float(enemy["x"]) - float(player["x"])
+			dz = float(enemy["z"]) - float(player["z"])
 		var distance := sqrt((dx * dx) + (dz * dz))
 		var move_x := 0.0
 		var move_z := 0.0

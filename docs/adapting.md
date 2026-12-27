@@ -63,6 +63,10 @@ Result dictionaries:
   `{"ok": false, "error": "<user-facing message>"}`.
 - `observe` returns `{"json": "<canonical observation JSON>", "numbers": {<metric>: <number>}, "texts": {<metric>: <string>}}`.
   `numbers` and `texts` default to `{}` when omitted but must provide every manifest metric.
+  Adapters may also return an optional `"view"` value: an adapter-defined lightweight payload (for
+  example already-rounded positions) that the harness forwards unchanged to policies. Policies
+  should read `numbers`, `texts` and the optional `view` instead of re-parsing `json` on every tick;
+  conditions only use `numbers` and `texts`.
 - `create_policy` receives `options_json` as a JSON string or `null` and returns
   `{"ok": true, "value": <policy object>}` or `{"ok": false, "error": "<message>"}`. A policy object
   has `decide(observation: Dictionary) -> String` returning action JSON (optionally normalized by
@@ -219,6 +223,91 @@ node mcp-server/bin/godot-agent-play.js verify-replay first-kill --project C:\pa
   prints `FAIL verify-replay ... repeat=<i>/<N> mode=<fast|realtime> mismatch at tick <t>` followed
   by `expected:` and `actual:` observation JSON lines. These exit codes and lines are the CI hooks
   (for example run `verify-replay --repeat 10` and `--realtime` as a pipeline step).
+
+## Performance and benchmarking
+
+The runtime is optimised for long headless runs and repeated replay verification while keeping
+deterministic output byte-identical:
+
+- **Policies should not parse observation JSON every tick.** Read `numbers` and `texts` for metrics
+  and the optional `view` payload for adapter-defined data that is not a declared metric. The
+  reference fixture exposes rounded positions in `view` and `ChaseAttackPolicy` uses it with a JSON
+  fallback when `view` is absent. Conditions use `numbers` and `texts` directly.
+- **Large traces stay bounded by the protocol limits.** `step` accepts up to 1200 actions per call;
+  `replay`/`replay_verify` cap at 7200 ticks. Pass `trace: true` only when the per-tick observations
+  are needed in the response: the trace grows with ticks and adds JSON payload to every response.
+- **Cached and canonical helpers are shared.** The bridge serializes `manifest`/`scenarios` once at
+  startup, reuses the request parser, caches the last normalized action (common for hold actions and
+  policies) and builds/parses replay entries with the canonical JSON helpers. Adapters get the same
+  canonical format through `agent_play_json.gd` without duplicating serializers.
+
+### Tick pacing and fast deterministic runs
+
+By default the harness drives fixed physics ticks at the project rate (60 Hz) in real time: `step`
+batches and `run_until` wait for wall-clock physics frames, matching `run_until`'s real-time
+`timeoutMs` semantics. Passing `--fixed-fps 60` before the launcher or scene decouples frames from
+the wall clock so simulation runs as fast as the CPU allows while keeping the same fixed delta and
+observation/action/replay bytes:
+
+```powershell
+# Fast-forward through MCP with the bundled runtime
+node mcp-server/bin/godot-agent-play.js --project . --adapter res://Fixture/FixtureAdapter.gd --godot-arg=--fixed-fps --godot-arg=60
+
+# Fast-forward through the headless runner
+godot --headless --fixed-fps 60 --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://Fixture/FixtureAdapter.gd --scenario=first-kill
+```
+
+`verify-replay` adds `--fixed-fps 60` automatically in its default fast mode (`--realtime` keeps
+wall-clock pacing). Trade-offs:
+
+- Use `--fixed-fps 60` only for adapters whose gameplay is deterministic fixed-tick code with no
+  `_process`/wall-clock rules (the determinism audit flags `process_gameplay`, `time_scale` and
+  pause-state mutation). It is an opt-in speed path; the default remains real-time 60 Hz.
+- Wall-clock `run_until` timeouts still apply in fast mode, and the tick cap
+  (`ceil(timeoutMs / 1000 * physicsTicksPerSecond) + 2`) bounds steps so a stalled run cannot loop
+  forever. Fast mode does not change `run_until`/`replay` result fields or replay bytes; keep
+  scenario and replay checks on real-time pacing when they are meant to exercise wall-clock limits.
+- Fast mode is intended for CPU-bound `step` batches, policy sweeps and replay verification; it does
+  not bypass the fixed physics tick contract.
+
+### Benchmark command
+
+Run the repeatable benchmark against the fixture (it uses fast mode by default and reports bridge
+latency, `step` batch throughput, `run_until` policy throughput, `replay`/`replay_verify` at 7200
+ticks, Node memory/GC pressure and CPU):
+
+```powershell
+# Full benchmark with generous smoke thresholds (used in CI Build & Test)
+node mcp-server/scripts/benchmark.mjs --smoke
+
+# Machine-readable JSON report
+node mcp-server/scripts/benchmark.mjs --json
+
+# Real-time pacing with smaller workloads for wall-clock latency checks
+node mcp-server/scripts/benchmark.mjs --realtime --step-batches 1 --step-ticks 120 --run-until-ticks 120 --replay-ticks 120
+```
+
+The benchmark starts one bridge (`--project`, `--adapter`, `--godot`, `--godot-arg` options match
+the server), measures cached `manifest` and `observe` request round-trips, step batches (array and
+repeated action), `run_until` with `chase_attack` over 1800 ticks, replay save and `replay_verify`
+over 7200 ticks, and checks replay parity. `--smoke` enforces generous lower bounds on ticks/second
+and an upper bound on observe latency so CI catches catastrophic regressions without wall-clock
+flakiness; tune workload sizes with `--step-ticks`, `--step-batches`, `--run-until-ticks`,
+`--replay-ticks`, `--observe-iterations` and `--manifest-iterations`. Use `--realtime` to measure
+60 Hz wall-clock pacing (use small tick counts there).
+
+Reference numbers from issue #15 on Windows (Node.js 24, Godot 4.8.0 .NET console executable) show
+the intended scale; treat them as indicative, not a performance gate (shared-machine runs vary, and
+paired before/after runs on the same load show the same direction):
+
+| Benchmark phase (`--smoke` defaults) | Before | After |
+| --- | --- | --- |
+| Cached `manifest` request mean | 0.57–0.83 ms | 0.15–0.25 ms |
+| `step` array batch (2400 ticks) | ~10.5k–18.2k ticks/s | ~16.8k–21.9k ticks/s |
+| `step` repeated action (2400 ticks) | ~27k–47.7k ticks/s | ~41k–61.2k ticks/s |
+| `run_until` `chase_attack` (1800 ticks) | ~7.7k–13.4k ticks/s | ~10.4k–19.8k ticks/s |
+| `replay` build/save (7200 ticks) | ~8.4k–12.3k ticks/s (586–861 ms) | ~37.8k–49.7k ticks/s (134–190 ms) |
+| `replay_verify` (7200 ticks) | ~3.7k–6.6k ticks/s (1093–1966 ms) | ~9.5k–14.5k ticks/s (504–761 ms) |
 
 ## Manifest
 

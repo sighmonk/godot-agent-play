@@ -59,6 +59,7 @@ godot --headless --path . --script res://Fixture/FixtureSandbox.gd
 godot --headless --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://Fixture/FixtureAdapter.gd --scenario=idle-2s
 godot --headless --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://Fixture/FixtureAdapter.gd --scenario=first-kill
 node mcp-server/bin/godot-agent-play.js test --project . --adapter res://Fixture/FixtureAdapter.gd --golden Fixture/golden
+node mcp-server/scripts/benchmark.mjs --smoke
 
 node --test mcp-server/test/unit.test.mjs
 node --test mcp-server/test/integration.test.mjs
@@ -70,6 +71,9 @@ working Godot 4.3+ executable.
 - `FixtureSandbox` must print `[FixtureSandbox] PASS` and exit 0.
 - The runner must print a line starting with `DONE` and exit 0 for each scenario.
 - The golden scenario check must exit 0 against the checked-in `Fixture/golden/` replays.
+- The benchmark smoke check prints throughput, latency, replay bytes and memory numbers and must
+  pass its generous CI thresholds (see
+  [Performance and benchmarking](adapting.md#performance-and-benchmarking)).
 - If Godot is unavailable, state which checks you could not run and why instead of substituting them.
 - CI (`.github/workflows/ci.yml`) runs all of the above in the `Build & Test` job, which is required
   to merge; do not rename that job.
@@ -123,7 +127,8 @@ working Godot 4.3+ executable.
 - `mcp-server/test/unit.test.mjs` covers CLI parsing, launch-mode validation, the addon installer,
   GDScript adapter scaffold generation, client config generation, tool schema generation, replay
   envelope parsing, `replay-diff` output, scenario selection and golden replay formatting, strict
-  argument validation, release version checks, zip packaging and the release artifact smoke test.
+  argument validation, benchmark CLI/threshold formatting, release version checks, zip packaging and
+  the release artifact smoke test.
 - `mcp-server/test/integration.test.mjs` covers the full MCP server <-> Godot bridge flow using the
   fixture adapter in the default no-addon mode, replay metadata compatibility (v1 and v2),
   `replay-diff`, the golden scenario test command (match, mismatch, missing, unreached, update and
