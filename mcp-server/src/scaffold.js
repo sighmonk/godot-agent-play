@@ -75,6 +75,7 @@ function renderAdapterSource(className) {
 
 const PLAYER_SPEED_PER_TICK := 0.08
 const ARENA_HALF_EXTENT := 4.0
+const LENGTH_EPSILON := 0.000002
 const STATE_RUNNING := "Running"
 const STATE_PAUSED := "Paused"
 const DEFAULT_ACTION_JSON := "{\\"moveX\\":0,\\"moveZ\\":0,\\"pause\\":false}"
@@ -188,7 +189,9 @@ func normalize_action(action_json: String) -> Dictionary:
                 # TODO: validate every action field declared in ACTION_SCHEMA.
                 return {"ok": false, "error": "Unknown action field '%s'." % property_name}
     var length_squared := (move_x * move_x) + (move_z * move_z)
-    if length_squared > 1.0:
+    # Six-decimal quantization can lift a normalized vector slightly past unit length; ignore that
+    # rounding noise so re-normalizing an already normalized action is a no-op.
+    if length_squared > 1.0 + LENGTH_EPSILON:
         var scale := 1.0 / sqrt(length_squared)
         move_x *= scale
         move_z *= scale

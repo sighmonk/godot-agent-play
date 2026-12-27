@@ -129,13 +129,27 @@ export class AgentPlayBridge {
     stdout.on("line", (line) => this.handleBridgeLine(line));
     const stderr = createInterface({ input: child.stderr });
     stderr.on("line", (line) => this.rememberOutput(line));
+    // Stream errors surface through the child exit event and request callbacks; keep them from
+    // becoming uncaught 'error' events when the bridge dies mid-request.
+    child.stdin.on("error", () => {});
+    child.stdout.on("error", () => {});
+    child.stderr.on("error", () => {});
     child.on("error", (error) => {
-      this.fail(new Error(`Failed to start Godot (${this.godotPath}): ${error.message}`));
+      if (this.child !== child) {
+        return;
+      }
+      this.child = null;
+      clearTimeout(this.readyTimer);
+      if (!this.closing) {
+        this.fail(new Error(`Failed to start Godot (${this.godotPath}): ${error.message}`));
+      }
     });
     child.on("exit", (code, signal) => {
-      if (this.child === child) {
-        this.child = null;
+      if (this.child !== child) {
+        // A stale process from before a kill/restart must not disturb the current bridge state.
+        return;
       }
+      this.child = null;
       clearTimeout(this.readyTimer);
       if (!this.closing) {
         this.fail(new Error(`Agent play bridge exited (code=${code}, signal=${signal}).${this.tailText()}`));
@@ -152,6 +166,10 @@ export class AgentPlayBridge {
     try {
       message = JSON.parse(line.slice(BRIDGE_PREFIX.length));
     } catch {
+      this.rememberOutput(line);
+      return;
+    }
+    if (message === null || typeof message !== "object" || Array.isArray(message)) {
       this.rememberOutput(line);
       return;
     }
@@ -173,7 +191,7 @@ export class AgentPlayBridge {
       return;
     }
     if (message.ready === false) {
-      const detail = message.error ?? "unknown error";
+      const detail = String(message.error ?? "unknown error");
       const suffix = detail.endsWith(".") ? "" : ".";
       this.fail(new Error(`Agent play bridge failed to start: ${detail}${suffix}${this.tailText()}`));
       this.kill();
@@ -186,7 +204,7 @@ export class AgentPlayBridge {
       if (message.ok === true) {
         entry.resolve(message);
       } else {
-        entry.reject(new Error(message.error ?? "Agent play bridge command failed."));
+        entry.reject(new Error(String(message.error ?? "Agent play bridge command failed.")));
       }
     }
   }
@@ -234,9 +252,10 @@ export class AgentPlayBridge {
     this.log(`-> ${line.length > 200 ? `${line.slice(0, 200)}...` : line}`);
     return await new Promise((resolvePromise, rejectPromise) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id);
-        rejectPromise(new Error(`Agent play bridge command '${command}' timed out after ${timeoutMs} ms.`));
-        // A timed-out command would keep running in the bridge; restart it so state stays in sync.
+        const error = new Error(`Agent play bridge command '${command}' timed out after ${timeoutMs} ms.`);
+        // A timed-out command would keep running in the bridge; reject every pending request and
+        // restart it so state stays in sync.
+        this.fail(error);
         this.kill();
       }, timeoutMs);
       this.pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer });

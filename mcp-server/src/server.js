@@ -26,6 +26,12 @@ function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+const METRIC_NAME_PATTERN = /^[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_\u0080-\u{10FFFF}]*$/u;
+
 export function validateManifest(manifest) {
   if (!isPlainObject(manifest)) {
     throw new Error("Agent play bridge returned an invalid manifest.");
@@ -36,10 +42,13 @@ export function validateManifest(manifest) {
         `this server speaks protocol ${PROTOCOL_VERSION}.`,
     );
   }
-  if (typeof manifest.name !== "string" || manifest.name.trim() === "") {
+  if (!Number.isInteger(manifest.observationSchemaVersion) || manifest.observationSchemaVersion <= 0) {
+    throw new Error("Agent play manifest observationSchemaVersion must be a positive integer.");
+  }
+  if (!isNonEmptyString(manifest.name)) {
     throw new Error("Agent play manifest has no name.");
   }
-  if (typeof manifest.description !== "string") {
+  if (!isNonEmptyString(manifest.description)) {
     throw new Error("Agent play manifest has no description.");
   }
   if (!isPlainObject(manifest.actionSchema)) {
@@ -51,26 +60,103 @@ export function validateManifest(manifest) {
   if (!Array.isArray(manifest.metrics) || !Array.isArray(manifest.policies) || !Array.isArray(manifest.scenarios)) {
     throw new Error("Agent play manifest must declare metrics, policies and scenarios arrays.");
   }
+  const metricNames = new Set();
   for (const metric of manifest.metrics) {
-    if (!isPlainObject(metric) || typeof metric.name !== "string" || metric.name === "") {
+    if (!isPlainObject(metric) || !isNonEmptyString(metric.name)) {
       throw new Error("Agent play manifest has an invalid metric entry.");
     }
     if (metric.kind !== "number" && metric.kind !== "text") {
       throw new Error(`Agent play manifest metric '${metric.name}' has an invalid kind.`);
     }
+    if (!METRIC_NAME_PATTERN.test(metric.name)) {
+      throw new Error(`Agent play manifest metric '${metric.name}' must be an identifier.`);
+    }
+    const key = metric.name.toLowerCase();
+    if (key === "and" || key === "or") {
+      throw new Error(`Agent play manifest metric '${metric.name}' is a reserved condition keyword.`);
+    }
+    if (metricNames.has(key)) {
+      throw new Error(`Agent play manifest has a duplicate metric '${metric.name}'.`);
+    }
+    if (!isNonEmptyString(metric.description)) {
+      throw new Error(`Agent play manifest metric '${metric.name}' has no description.`);
+    }
+    metricNames.add(key);
   }
+  const policyNames = new Set();
   for (const policy of manifest.policies) {
-    if (!isPlainObject(policy) || typeof policy.name !== "string" || policy.name === "") {
+    if (!isPlainObject(policy) || !isNonEmptyString(policy.name)) {
       throw new Error("Agent play manifest has an invalid policy entry.");
     }
+    if (!isNonEmptyString(policy.description)) {
+      throw new Error(`Agent play manifest policy '${policy.name}' has no description.`);
+    }
+    if (
+      policy.optionsSchema !== undefined &&
+      policy.optionsSchema !== null &&
+      !isPlainObject(policy.optionsSchema)
+    ) {
+      throw new Error(`Agent play manifest policy '${policy.name}' optionsSchema must be a JSON object.`);
+    }
+    const key = policy.name.toLowerCase();
+    if (policyNames.has(key)) {
+      throw new Error(`Agent play manifest has a duplicate policy '${policy.name}'.`);
+    }
+    policyNames.add(key);
   }
-  for (const scenario of manifest.scenarios) {
-    if (!isPlainObject(scenario) || typeof scenario.id !== "string" || scenario.id === "") {
-      throw new Error("Agent play manifest has an invalid scenario entry.");
+  if (manifest.defaultPolicy !== null && manifest.defaultPolicy !== undefined) {
+    if (typeof manifest.defaultPolicy !== "string") {
+      throw new Error("Agent play manifest defaultPolicy must be a string or null.");
+    }
+    if (
+      manifest.defaultPolicy.trim() !== "" &&
+      !policyNames.has(manifest.defaultPolicy.toLowerCase())
+    ) {
+      throw new Error(
+        `Agent play manifest defaultPolicy '${manifest.defaultPolicy}' is not declared in policies.`,
+      );
     }
   }
-  if (manifest.defaultPolicy !== null && manifest.defaultPolicy !== undefined && typeof manifest.defaultPolicy !== "string") {
-    throw new Error("Agent play manifest defaultPolicy must be a string or null.");
+  const scenarioIds = new Set();
+  for (const scenario of manifest.scenarios) {
+    if (!isPlainObject(scenario) || !isNonEmptyString(scenario.id)) {
+      throw new Error("Agent play manifest has an invalid scenario entry.");
+    }
+    const key = scenario.id.toLowerCase();
+    if (scenarioIds.has(key)) {
+      throw new Error(`Agent play manifest has a duplicate scenario '${scenario.id}'.`);
+    }
+    scenarioIds.add(key);
+    if (!isNonEmptyString(scenario.description)) {
+      throw new Error(`Agent play manifest scenario '${scenario.id}' has no description.`);
+    }
+    if (!isNonEmptyString(scenario.policy) || !policyNames.has(scenario.policy.toLowerCase())) {
+      throw new Error(`Agent play manifest scenario '${scenario.id}' references an unknown policy.`);
+    }
+    if (
+      !Number.isInteger(scenario.seed) ||
+      scenario.seed < 0 ||
+      scenario.seed > MAX_SAFE_SEED
+    ) {
+      throw new Error(`Agent play manifest scenario '${scenario.id}' seed must be a non-negative integer.`);
+    }
+    if (!isNonEmptyString(scenario.condition)) {
+      throw new Error(`Agent play manifest scenario '${scenario.id}' has no condition.`);
+    }
+    if (
+      !Number.isInteger(scenario.timeoutMs) ||
+      scenario.timeoutMs < 100 ||
+      scenario.timeoutMs > 60000
+    ) {
+      throw new Error(`Agent play manifest scenario '${scenario.id}' timeoutMs must be between 100 and 60000.`);
+    }
+    if (
+      scenario.options !== undefined &&
+      scenario.options !== null &&
+      !isPlainObject(scenario.options)
+    ) {
+      throw new Error(`Agent play manifest scenario '${scenario.id}' options must be a JSON object.`);
+    }
   }
   return manifest;
 }
@@ -287,6 +373,12 @@ export function createAgentPlayServer(options) {
   const replaysDir = options.replaysDir
     ? resolve(options.replaysDir)
     : resolve(options.projectDir, ".agent-play", "replays");
+  const writeOutput =
+    typeof options.writeOutput === "function"
+      ? options.writeOutput
+      : (text) => {
+          process.stdout.write(text);
+        };
   let queue = Promise.resolve();
   let manifestPromise = null;
 
@@ -468,14 +560,14 @@ export function createAgentPlayServer(options) {
 
   async function callTool(name, args) {
     return withBridge(async () => {
-      const handler = handlers[name];
+      const handler = Object.hasOwn(handlers, name) ? handlers[name] : null;
       if (!handler) {
         throw new Error(`Unknown tool: ${name}`);
       }
       if (!isPlainObject(args)) {
         throw new Error("Tool arguments must be a JSON object.");
       }
-      const allowed = TOOL_ARGUMENTS[name] ?? [];
+      const allowed = Object.hasOwn(TOOL_ARGUMENTS, name) ? TOOL_ARGUMENTS[name] : [];
       for (const key of Object.keys(args)) {
         if (!allowed.includes(key)) {
           throw new Error(`Unknown argument '${key}' for tool '${name}'.`);
@@ -539,7 +631,7 @@ export function createAgentPlayServer(options) {
   }
 
   function writeMessage(message) {
-    process.stdout.write(`${JSON.stringify(message)}\n`);
+    writeOutput(`${JSON.stringify(message)}\n`);
   }
 
   async function handleLine(line) {
@@ -555,9 +647,8 @@ export function createAgentPlayServer(options) {
       return;
     }
     if (!isPlainObject(message) || typeof message.method !== "string") {
-      if (isPlainObject(message) && message.id !== undefined) {
-        writeMessage({ jsonrpc: "2.0", id: message.id, error: { code: -32600, message: "Invalid Request" } });
-      }
+      const id = isPlainObject(message) && message.id !== undefined ? message.id : null;
+      writeMessage({ jsonrpc: "2.0", id, error: { code: -32600, message: "Invalid Request" } });
       return;
     }
     if (message.id === undefined) {
