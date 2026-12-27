@@ -11,6 +11,7 @@ import {
   MIN_RUN_UNTIL_TIMEOUT_MS,
   PROTOCOL_VERSION,
   REPLAY_NAME_PATTERN,
+  REPLAY_SCHEMA_VERSION,
   SERVER_NAME,
   SERVER_VERSION,
 } from "./protocol.js";
@@ -214,8 +215,10 @@ export function buildTools(manifest) {
     {
       name: "save_replay",
       description:
-        "Save the active run as a deterministic replay (seed, normalized per-tick actions and canonical " +
-        "observation trace) to the configured replays directory (.agent-play/replays under the project by default).",
+        `Save the active run as a deterministic schemaVersion ${REPLAY_SCHEMA_VERSION} replay (adapter, ` +
+        "protocol, observation schema and manifest metadata plus seed, normalized per-tick actions and " +
+        "canonical observation trace) to the configured replays directory (.agent-play/replays under the " +
+        "project by default).",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -232,9 +235,12 @@ export function buildTools(manifest) {
     {
       name: "load_replay",
       description:
-        "Load a saved replay, reset the harness to its seed, replay its recorded actions and compare every " +
-        "observation against the saved trace byte-for-byte. Returns matches and the first difference (tick, " +
-        "expected, actual) when it diverges; leaves the run at the replayed state.",
+        "Load a saved replay, verify its metadata against the adapter when present (schemaVersion " +
+        `${REPLAY_SCHEMA_VERSION} checks adapter, protocolVersion, observationSchemaVersion and manifestHash; ` +
+        "schemaVersion 1 replays are still accepted), reset the harness to its seed, replay its recorded " +
+        "actions and compare every observation against the saved trace byte-for-byte. Returns matches, " +
+        "schemaVersion, metadata and the first difference (tick, expected, actual) when it diverges; leaves " +
+        "the run at the replayed state.",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -427,6 +433,7 @@ export function createAgentPlayServer(options) {
       return {
         name: args.name,
         path,
+        schemaVersion: response.schemaVersion ?? REPLAY_SCHEMA_VERSION,
         seed: response.seed,
         ticks: response.ticks,
         observations: response.ticks + 1,
@@ -456,6 +463,8 @@ export function createAgentPlayServer(options) {
       return {
         name: args.name,
         path,
+        schemaVersion: response.schemaVersion ?? null,
+        metadata: response.metadata ?? null,
         matches: response.matches,
         seed: response.seed,
         ticks: response.ticks,

@@ -28,8 +28,13 @@ The in-engine runtime is GDScript (Godot 4.3+) and ships in **two launch modes f
 - **Local MCP server** (`mcp-server`): stdio JSON-RPC server with `reset`, `observe`, `step`,
   `run_until`, `list_scenarios`, `save_replay` and `load_replay`, with tool schemas generated from
   the adapter manifest.
-- **Deterministic replay format** (`schemaVersion: 1`): seed, normalized per-tick actions and the
-  canonical observation trace for every tick; `load_replay` replays and compares byte-for-byte.
+- **Deterministic replay format** (`schemaVersion: 2`): adapter, protocol, observation schema and
+  manifest-hash metadata, seed, normalized per-tick actions and the canonical observation trace for
+  every tick; `load_replay` checks v2 metadata, replays and compares byte-for-byte, and still
+  accepts `schemaVersion: 1` replays.
+- **Replay diff CLI** (`godot-agent-play replay-diff <a.json> <b.json>`): metadata, seed and input
+  differences plus a field-level JSON-pointer diff of the first differing observation, optionally
+  annotated with the adapter's observation schema.
 - **Reference fixture** (`Fixture/`): a tiny deterministic arena with movement, attack, pause,
   policies, scenarios and a headless sandbox that exercises the full contract.
 
@@ -139,11 +144,25 @@ The manifest declared by the adapter drives the tool schemas and descriptions:
 | `step` | Advance fixed ticks with one repeated action or a per-tick action array; optional per-tick trace. |
 | `run_until` | Drive an adapter policy until a condition holds, the run halts or a timeout elapses. |
 | `list_scenarios` | List deterministic scenarios declared by the adapter (seed, policy, condition, timeout). |
-| `save_replay` | Save the active run as a deterministic replay in the replays directory. |
-| `load_replay` | Replay a saved file and compare every observation byte-for-byte. |
+| `save_replay` | Save the active run as a deterministic `schemaVersion` 2 replay (with adapter metadata) in the replays directory. |
+| `load_replay` | Check v2 replay metadata against the adapter (`schemaVersion` 1 is still accepted), replay the file and compare every observation byte-for-byte. |
 
 See [docs/protocol.md](docs/protocol.md) for the bridge line protocol, condition language, limits,
 replay format and versioning.
+
+Outside MCP, `godot-agent-play replay-diff <a.json> <b.json>` compares two replay files and prints
+schemaVersion, metadata, seed and per-tick input differences plus a field-level JSON-pointer diff
+of the first differing observation. Pass an observation schema or manifest with `--schema`, or let
+it read the adapter manifest through the bridge with `--project`/`--adapter`, to order fields by the
+schema and annotate types, descriptions and required fields:
+
+```powershell
+node mcp-server/bin/godot-agent-play.js replay-diff .agent-play/replays/a.json .agent-play/replays/b.json --project . --adapter res://Fixture/FixtureAdapter.gd
+```
+
+It exits `0` when the replays are identical, `1` when they differ and `2` on invalid arguments,
+replays, schemas or bridge errors. See
+[docs/protocol.md](docs/protocol.md#comparing-replays) for the output format and limits.
 
 ## Using it in your game
 
@@ -225,9 +244,11 @@ vulnerability reporting.
 
 ## Versioning
 
-`protocolVersion` is `1`, the replay `schemaVersion` is `1` and the observation schema version is
-owned and bumped by each adapter. The bridge and MCP server refuse mismatched protocol versions;
-see [docs/protocol.md](docs/protocol.md#versioning).
+`protocolVersion` is `1`, the replay `schemaVersion` is `2` (replays saved with `schemaVersion` `1`
+are still accepted) and the observation schema version is owned and bumped by each adapter. The
+bridge and MCP server refuse mismatched protocol versions and reject v2 replays whose adapter,
+protocol, observation schema or manifest hash differs from the active adapter; see
+[docs/protocol.md](docs/protocol.md#versioning).
 
 ## License
 

@@ -101,9 +101,9 @@ allowed and the head branch is deleted on merge.
 - **Two launch paths.** Runtime modules must keep working both from the package path (no-addon
   runtime) and from `res://addons/agent_play/` (addon mode): load sibling scripts from
   `get_script().resource_path.get_base_dir()` instead of `res://` preloads.
-- **Versioning.** `protocolVersion` and replay `schemaVersion` are `1`; the observation schema
-  version is owned by the adapter. Bump them only for breaking changes and update the runtime, MCP
-  server, tests and `docs/protocol.md` together.
+- **Versioning.** `protocolVersion` is `1`; replay `schemaVersion` is `2` (`schemaVersion: 1` replays
+  remain readable) and the observation schema version is owned by the adapter. Bump them only for
+  breaking changes and update the runtime, MCP server, tests and `docs/protocol.md` together.
 - **Godot-owned files.** Do not edit `*.tscn`, `*.tres`, `project.godot`, `*.import`, `*.cfg` or
   `.godot/` by hand, by patch or by script. Scene and resource changes belong in the Godot editor;
   if you cannot open the editor, describe the exact editor steps in the PR.

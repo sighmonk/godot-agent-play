@@ -1,8 +1,8 @@
 # Protocol
 
 This document covers the bridge stdio line protocol, the condition language, the replay format,
-limits and versioning. The MCP server wraps the bridge commands in the seven MCP tools described in
-the README.
+replay comparison, limits and versioning. The MCP server wraps the bridge commands in the seven MCP
+tools described in the README.
 
 ## Compatibility
 
@@ -75,8 +75,8 @@ or a non-object payload is rejected with `id: null`; a JSON object missing a val
 | `observe` | none | `seed`, `tick`, `observation` | Requires an active run |
 | `step` | `actions` object or array, optional `ticks` 1..1200, optional `trace` bool | `seed`, `tick`, `ticks`, `observation`, optional `observations` | Array of length >1 requires `ticks` omitted or equal to length; one action repeated `ticks` times; requires an active run |
 | `run_until` | `condition`, optional `policy`, optional `options` object, optional `timeoutMs` 100..60000 (default 10000), optional `trace` bool | `reached`, `outcome` (`condition`, `halted`, `timeout`), `condition`, `policy`, `ticksRun`, `tick`, `elapsedMs`, `observation`, optional `observations` | Requires an active run; missing policy falls back to the manifest `defaultPolicy` |
-| `replay` | none | `seed`, `ticks`, `replay` string | Requires an active run; `replay` is the JSON replay file text |
-| `replay_verify` | `replay` string | `matches`, `seed`, `ticks`, `observations`, `firstDifference` (`null` or `{tick,expected,actual}`), `observation` | Validates and re-normalizes all inputs before stopping any active run; leaves the run at the replayed state |
+| `replay` | none | `schemaVersion` (2), `seed`, `ticks`, `replay` string | Requires an active run; `replay` is the canonical `schemaVersion` 2 replay file text including `metadata` |
+| `replay_verify` | `replay` string | `matches`, `schemaVersion`, `metadata` (object for v2, `null` for v1), `seed`, `ticks`, `observations`, `firstDifference` (`null` or `{tick,expected,actual}`), `observation` | Accepts `schemaVersion` 1 and 2; checks v2 metadata against the active adapter, validates and re-normalizes all inputs before stopping any active run; leaves the run at the replayed state |
 
 Notes:
 
@@ -90,6 +90,12 @@ Notes:
   then on timeout; the condition is re-evaluated after every step.
 - `replay_verify` normalizes each saved input through the adapter before stopping the current run so
   invalid replay actions do not destroy the active run's state.
+- `replay_verify` validates the replay envelope before touching the active run. A `schemaVersion` 2
+  metadata mismatch fails with `Incompatible replay: ...` (naming the field and both values);
+  unknown or missing envelope/metadata fields fail with `Invalid replay: ...`. The active run is
+  preserved on either error.
+- `replay_verify` returns the replay's `schemaVersion` and `metadata` (`null` for `schemaVersion` 1)
+  alongside the comparison result; `replay` returns `schemaVersion: 2`.
 
 ## MCP tools
 
@@ -139,9 +145,19 @@ comparison  := metric operator value
 
 ## Replay format
 
+`schemaVersion` 2 is the current envelope; it adds a `metadata` object so replays are
+self-describing:
+
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
+  "metadata": {
+    "adapter": "fixture",
+    "protocolVersion": 1,
+    "observationSchemaVersion": 1,
+    "manifestHash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "godotVersion": "4.8.stable.official"
+  },
   "seed": 24301,
   "ticks": 2,
   "inputs": [
@@ -149,36 +165,115 @@ comparison  := metric operator value
     {"moveX":0,"moveZ":1,"attack":true,"pause":false}
   ],
   "observations": [
-    {"schemaVersion":1,"tick":0,...},
-    {"schemaVersion":1,"tick":1,...},
-    {"schemaVersion":1,"tick":2,...}
+    {"schemaVersion":1,"tick":0,"seed":24301,"state":"Running","timeSeconds":0,"player":{"x":0,"z":0},"enemy":{"x":-0.25,"z":3,"health":30},"kills":0},
+    {"schemaVersion":1,"tick":1,"seed":24301,"state":"Running","timeSeconds":0.016667,"player":{"x":0,"z":0.08},"enemy":{"x":-0.25,"z":3,"health":30},"kills":0},
+    {"schemaVersion":1,"tick":2,"seed":24301,"state":"Running","timeSeconds":0.033333,"player":{"x":0,"z":0.16},"enemy":{"x":-0.25,"z":3,"health":30},"kills":0}
   ]
 }
 ```
 
-- `inputs` contains one normalized action JSON object per tick; `inputs.length` must equal `ticks`
-  and be at most 7200 (the bridge `replay_verify` path uses the same limit).
-- `observations` contains the canonical observation JSON objects for tick 0 and every completed
-  tick, so `observations.length == inputs.length + 1`.
+Envelope fields:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `schemaVersion` | integer | `2` when saved by the bridge; `1` replays are still accepted by `replay_verify` and `replay-diff` |
+| `metadata` | object | Required for `schemaVersion` 2; rejected for `schemaVersion` 1 |
+| `seed` | non-negative integer | Run seed |
+| `ticks` | integer | Must equal `inputs.length`; at most 7200 |
+| `inputs` | array of objects | One normalized action JSON object per tick |
+| `observations` | array of objects | Canonical observation objects for tick 0 and every completed tick; `observations.length == inputs.length + 1` |
+
+`metadata` fields (`schemaVersion` 2):
+
+| Field | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `adapter` | non-empty string | yes | Adapter manifest `name` (for example `fixture`) |
+| `protocolVersion` | positive integer | yes | Bridge/manifest protocol version (`1`) |
+| `observationSchemaVersion` | positive integer | yes | Adapter manifest `observationSchemaVersion` |
+| `manifestHash` | non-empty string | yes | SHA-256 hex of the adapter's canonical manifest JSON (`AgentPlayManifest.to_json()`) |
+| `godotVersion` | non-empty string | no | Engine version string (`Engine.get_version_info().string`); informational only |
+
+Compatibility and validation rules:
+
+- `replay_verify` (and MCP `load_replay`) accepts `schemaVersion` 1 and 2. `schemaVersion` 1 replays
+  contain only `schemaVersion`, `seed`, `ticks`, `inputs` and `observations` and replay without
+  metadata checks.
+- For `schemaVersion` 2, `replay_verify` compares metadata with the active adapter before stopping
+  an active run. A mismatch fails with `Incompatible replay: ...` naming the field and both values:
+  - `adapter` must equal the adapter manifest `name`;
+  - `protocolVersion` must equal the current protocol version;
+  - `observationSchemaVersion` must equal the adapter manifest `observationSchemaVersion`;
+  - `manifestHash` must equal the hash of the current canonical manifest. Any manifest change
+    (action/observation schema, metrics, policies, scenarios, descriptions) changes the hash; the
+    error explains that the adapter manifest changed and that the replay must be re-recorded or
+    verified with the adapter version that saved it.
+- `godotVersion` is recorded for diagnostics and may differ between the recording and verifying
+  engine; it never causes a mismatch error. It is echoed in `replay_verify.metadata` when present.
+- Unknown fields in the envelope or in `metadata`, a missing `metadata` object on `schemaVersion` 2,
+  missing required `metadata` fields and `metadata` on a `schemaVersion` 1 replay are rejected with
+  `Invalid replay: ...`. Metadata types are validated (`adapter`/`manifestHash` non-empty strings,
+  `protocolVersion`/`observationSchemaVersion` positive integers, optional `godotVersion` non-empty
+  string).
 - `inputs` and `observations` entries are stored as raw JSON objects (not strings) in the file;
   they are re-encoded canonically with `agent_play_json.gd` when parsed, and verification compares
   observation JSON strings byte-for-byte after replaying the normalized inputs.
-- `schemaVersion` must be `1`; missing `ticks` or a `ticks` value different from `inputs.length` is
-  rejected.
+- Canonical key order is `schemaVersion`, `metadata`, `seed`, `ticks`, `inputs`, `observations`;
+  metadata keys are emitted in the order `adapter`, `protocolVersion`, `observationSchemaVersion`,
+  `manifestHash`, `godotVersion` (omitted when absent). Missing `ticks` or `ticks` differing from
+  `inputs.length` is rejected.
 - Replay input entries are normalized through the adapter before any active run is stopped, so an
-  invalid replay leaves the current run intact.
+  invalid replay leaves the current run intact; metadata mismatches are also detected before the
+  active run is touched.
+
+### Migrating `schemaVersion` 1 replays
+
+`schemaVersion` 1 files keep working with `load_replay`/`replay_verify` and `replay-diff`; nothing
+needs to be rewritten up front. Because v1 carries no adapter metadata, verification cannot detect
+an adapter or manifest change before replaying, and `load_replay` reports the first differing
+observation instead. To migrate a replay, load it with the adapter that recorded it (`load_replay`
+leaves the run at the replayed state) and save that run again with `save_replay`; the bridge always
+writes `schemaVersion` 2 with current metadata.
+
+## Comparing replays
+
+`godot-agent-play replay-diff <a.json> <b.json>` compares two replay files without MCP or a running
+game:
+
+```powershell
+node mcp-server/bin/godot-agent-play.js replay-diff a.json b.json
+node mcp-server/bin/godot-agent-play.js replay-diff a.json b.json --schema observation-schema.json
+node mcp-server/bin/godot-agent-play.js replay-diff a.json b.json --project . --adapter res://Fixture/FixtureAdapter.gd
+```
+
+- Both `schemaVersion` 1 and 2 replays are validated with the same rules as `replay_verify`.
+- The output reports `schemaVersion` and `metadata` differences, the seed, tick counts, per-tick
+  input differences and the first differing observation (by observation index; tick 0 is the initial
+  observation). Changed keys are printed as RFC 6901 JSON pointer paths into the replay document
+  (for example `/inputs/2/moveZ`, `/observations/3/player/x`, `/metadata/manifestHash`); markers are
+  `~` for changed, `+` for present only in B and `-` for present only in A.
+- Without a schema, fields are sorted alphabetically. Pass `--schema <path>` with either a JSON
+  observation schema or an adapter manifest JSON (its `observationSchema` is used), or pass
+  `--project <dir> --adapter <res://...>` (or `--bridge-scene`) to read the observation schema from
+  the adapter manifest through the bridge. With a schema, changed fields follow schema property
+  order and are annotated with the schema type and description (`required` is added for removed
+  required fields); fields absent from the schema are marked `(not in observation schema)`.
+- Detail is capped at 40 difference lines per section and 10 differing input ticks; omitted items
+  are summarized as `... and N more ...`.
+- Exit codes: `0` identical, `1` differences found, `2` invalid arguments, replay, schema or bridge
+  error (message on stderr).
 
 ## Limits
 
 | Limit | Value |
 | --- | --- |
 | `protocolVersion` | `1` |
-| Replay `schemaVersion` | `1` |
+| Replay `schemaVersion` | `2` (accepts `1`) |
 | Max step ticks per call | `1200` |
 | `run_until` timeout | `100..60000` ms, default `10000` ms |
 | Max replay ticks | `7200` |
 | Bridge readiness timeout (MCP server) | `45000` ms |
 | Condition nesting depth | `32` |
+| `replay-diff` detail lines per section | `40` (input ticks detailed: `10`) |
 
 `run_until` also caps ticks at `ceil(timeoutMs / 1000 * physicsTicksPerSecond) + 2` so wall-clock
 stalls cannot make a run unbounded.
@@ -188,10 +283,28 @@ stalls cannot make a run unbounded.
 - **`protocolVersion`** is shared by the bridge ready handshake, the manifest and the MCP server.
   The bridge and MCP server both reject a mismatch instead of guessing. Bump it for breaking
   changes to the line protocol, manifest fields, condition grammar or replay envelope semantics.
+  It stays `1` for `schemaVersion` 2 replay envelopes: the metadata addition is additive and both
+  the bridge and MCP server accept v1 and v2 replay files.
 - **`observationSchemaVersion`** belongs to the adapter: bump it whenever observation fields change
-  and update scenario/condition expectations with it.
-- **Replay `schemaVersion`** versions the replay envelope. `agent_play_replay_format.gd` rejects
-  versions other than `1`.
+  and update scenario/condition expectations with it. `schemaVersion` 2 replays record it, so
+  `replay_verify` rejects a replay recorded against a different observation schema before replaying.
+- **Replay `schemaVersion`** versions the replay envelope. The current version is `2`; the oldest
+  readable version is `1`.
+  - `schemaVersion` 1 files contain only `schemaVersion`, `seed`, `ticks`, `inputs` and
+    `observations`. They remain readable by `replay_verify` and `replay-diff` and are not rewritten
+    automatically; see [Migrating `schemaVersion` 1 replays](#migrating-schemaversion-1-replays).
+  - `schemaVersion` 2 adds the required `metadata` object (`adapter`, `protocolVersion`,
+    `observationSchemaVersion`, `manifestHash`) and the optional `godotVersion`. `manifestHash` is
+    the SHA-256 of the canonical manifest JSON (`AgentPlayManifest.to_json()`), so a manifest
+    change makes `replay_verify` reject older v2 replays with an actionable error instead of
+    replaying them against a changed adapter.
+  - Unknown or missing envelope fields, unknown or missing required metadata fields and `metadata`
+    on a `schemaVersion` 1 replay are rejected. Because unknown fields are rejected, adding,
+    renaming or removing envelope/metadata fields is a schema change: bump `schemaVersion`, keep
+    `CURRENT_SCHEMA_VERSION`/`OLDEST_SCHEMA_VERSION` in `agent_play_replay_format.gd` and the
+    matching parser in `mcp-server/src/replay.js` in sync, and update `replay-diff` and this
+    document together.
+  - `godotVersion` is informational only and never causes a compatibility error.
 - **MCP server version** is reported in `initialize.serverInfo.version` and printed by `--version`.
 - Update `addons/agent_play` and the MCP server together; they are released from the same
   repository and tested against each other.

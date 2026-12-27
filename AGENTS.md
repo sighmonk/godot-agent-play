@@ -80,9 +80,10 @@ working Godot 4.3+ executable.
 - **Runtime loading.** GDScript runtime modules must not `preload("res://addons/...")`; load
   sibling modules from `get_script().resource_path.get_base_dir()` so the same files run from the
   package path (no-addon runtime) and from `res://addons/agent_play/` (addon mode).
-- **Versioning.** `protocolVersion` and replay `schemaVersion` are `1`; the observation schema
-  version is owned by the adapter. Bump them only for breaking changes and update the addon/runtime,
-  MCP server, tests and [docs/protocol.md](docs/protocol.md) together.
+- **Versioning.** `protocolVersion` is `1`; replay `schemaVersion` is `2` (`schemaVersion: 1` replays
+  remain readable) and the observation schema version is owned by the adapter. Bump them only for
+  breaking changes and update the addon/runtime, MCP server, tests and
+  [docs/protocol.md](docs/protocol.md) together.
 - **Godot-owned files.** Never edit `*.tscn`, `*.tres`, `project.godot`, `*.import`, `*.cfg` or
   `.godot/` by hand, by patch or by script. Scene and resource changes belong in the Godot editor
   (use an editor MCP tool when one is connected); otherwise stop and give exact editor steps.

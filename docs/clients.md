@@ -363,7 +363,10 @@ The `godot-agent-play` MCP server drives this Godot game headlessly and determin
 - Start a run with `reset` and the scenario seed; run it with `run_until` using the scenario's
   policy, options and condition. Use `step` only for explicit per-tick actions.
 - Always confirm determinism with `save_replay` followed by `load_replay`; require `matches: true`
-  and `firstDifference: null`.
+  and `firstDifference: null`. If a replay diverges or is rejected, run
+  `godot-agent-play replay-diff <a.json> <b.json>` (optionally with `--schema` or
+  `--project`/`--adapter`) to inspect metadata, seed, input and the first observation's
+  field-level differences before re-recording.
 - Do not assume wall-clock timing or real frame deltas: gameplay advances fixed physics ticks and is
   paused between calls. `run_until` stops with `outcome` `condition`, `halted` or `timeout`; check
   the outcome instead of assuming success.
