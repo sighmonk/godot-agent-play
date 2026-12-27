@@ -13,6 +13,7 @@ import { buildClientConfig } from "../src/clients.js";
 import { formatDoctorReport, runDoctor } from "../src/doctor.js";
 import { formatInitInstructions, initProject } from "../src/init.js";
 import { SERVER_VERSION } from "../src/protocol.js";
+import { runReplayDiffCommand } from "../src/replay-diff.js";
 import { formatScaffoldInstructions, initAdapter, ScaffoldError } from "../src/scaffold.js";
 import { createAgentPlayServer } from "../src/server.js";
 
@@ -41,7 +42,7 @@ async function main() {
         return;
       }
       process.stderr.write(`${error.message}\n\n${usage()}`);
-      process.exit(1);
+      process.exit(process.argv[2] === "replay-diff" ? 2 : 1);
     }
     throw error;
   }
@@ -139,6 +140,10 @@ async function main() {
       }
       throw error;
     }
+    return;
+  }
+  if (parsed.command === "replay-diff") {
+    process.exitCode = await runReplayDiffCommand(parsed);
     return;
   }
 

@@ -139,6 +139,12 @@ before readiness and the MCP server validates it again before building tools:
 `agent_play_manifest.gd` performs the validation; `agent_play_json.gd` provides the canonical JSON
 encoder shared by the bridge and fixture.
 
+Replays saved with `schemaVersion` 2 record the manifest `name`, `protocolVersion`,
+`observationSchemaVersion` and the SHA-256 of the canonical `to_json()` manifest as `manifestHash`.
+Any manifest change (schemas, metrics, policies, scenarios, descriptions) changes the hash;
+`replay_verify` then rejects older replays with an actionable error before replaying, so re-record
+replays after changing the manifest. `schemaVersion` 1 replays have no metadata and remain readable.
+
 ### Reference manifest
 
 `Fixture/FixtureAdapter.gd` declares:
@@ -174,21 +180,24 @@ The default no-addon runtime always uses the same repository revision as the MCP
 no version skew to manage. If you choose addon mode, pick one distribution method so the addon
 version stays pinned:
 
-- **Installer copy:** copy the addon from a checked-out release of this repository with
-  `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or `godot-agent-play
-  install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an existing copy.
-  `install-addon` writes `addons/agent_play/agent_play_install.json` with the package version,
-  `protocolVersion` and SHA-256 checksums/sizes for every installed file; commit that manifest with
-  the addon folder. Update the pin with `update-addon <project>`, which validates the manifest and
-  atomically replaces `addons/agent_play/` with the bundled copy while preserving unrelated folders
-  under `addons/`.
+- **Installer copy:** copy the addon from a pinned release artifact or checked-out release of this
+  repository with `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or
+  `godot-agent-play install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an
+  existing copy. `install-addon` writes `addons/agent_play/agent_play_install.json` with the package
+  version, `protocolVersion` and SHA-256 checksums/sizes for every installed file; commit that
+  manifest with the addon folder. Update the pin with `update-addon <project>`, which validates the
+  manifest and atomically replaces `addons/agent_play/` with the bundled copy while preserving
+  unrelated folders under `addons/`. Download and pinned update commands for tagged releases are in
+  [development.md](development.md#releases-and-versioning).
 - **Submodule/subtree:** add this repository as a git submodule or vendor copy at a pinned
   tag/commit and expose `addons/agent_play` in your project; update the pin deliberately and re-run
   the bridge checks.
 
-`update-addon` works offline: the target version is the package version (`SERVER_VERSION` /
-`package.json`), and `--version <x.y.z>` is accepted only when it matches that bundled version until
-release artifacts and npm publishing exist ([#9](https://github.com/sighmonk/godot-agent-play/issues/9)).
+`update-addon` works offline against the CLI package you run it from: the target version is that
+package's version (`SERVER_VERSION` / `package.json`), so `--version <x.y.z>` is accepted only when
+it matches the bundled version. To move to a newer release, download and unpack the new release
+artifact and run its `update-addon` (or `install-addon --force`); package-manager/npm publishing is
+tracked in [#9](https://github.com/sighmonk/godot-agent-play/issues/9).
 Use `--check` for a read-only validation report or `--dry-run` to see the planned replacement
 without writing `addons/agent_play/`:
 
@@ -210,7 +219,8 @@ after validating the bundled source.
 Do not mix an addon version with an incompatible MCP server protocol version: update both from the
 same repository revision and confirm the bridge handshake reports the expected `protocolVersion`
 (currently `1`). After updating, run your sandbox/runner checks and `list_scenarios` + one replay
-save/load through the MCP server.
+save/load through the MCP server. `schemaVersion` 2 replays record the adapter manifest hash;
+`schemaVersion` 1 replays remain readable but carry no metadata to check against the adapter.
 
 ## Scaffolding an adapter
 
@@ -258,9 +268,10 @@ only appended when missing and never rewrites other lines. It never creates `*.t
 editor, not generated scenes. Add `--json` for a machine-readable result with `ok`, `command`
 (`"init"`), `adapterPath`, `client`, `files` (each with `path`, `kind` and `action`), `gitIgnore`,
 `clientConfig` (`path`, `format`, `hint`, `text`) and `nextSteps`; failures with `--json` print
-`{ "ok": false, "command": "init", "error": "..." }` and exit 1. The CLI is run from this checkout
-until npm publishing exists ([#9](https://github.com/sighmonk/godot-agent-play/issues/9)); copy-paste
-configs and client-specific locations are in [clients.md](clients.md).
+`{ "ok": false, "command": "init", "error": "..." }` and exit 1. Run the CLI from this checkout or a
+pinned release archive (see [development.md](development.md#releases-and-versioning)) until npm
+publishing exists ([#9](https://github.com/sighmonk/godot-agent-play/issues/9)); copy-paste configs
+and client-specific locations are in [clients.md](clients.md).
 
 ## Doctor diagnostics
 
@@ -440,7 +451,8 @@ with `DONE` (seed, ticks, policy, reach status) and exits 0, or prints `FAIL <me
 `Fixture/FixtureSandbox.gd` checks the core rules and reference adapter without the MCP server:
 seeded determinism, action normalization, pause/resume, batch vs single stepping parity, 10 repeated
 runs with identical canonical traces, scenario execution, condition evaluation, manifest
-validation, canonical JSON formatting and replay build/verify:
+validation, canonical JSON formatting and replay build/parse/verify including `schemaVersion` 2
+metadata and `schemaVersion` 1 compatibility:
 
 ```powershell
 godot --headless --path . --script res://Fixture/FixtureSandbox.gd

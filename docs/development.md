@@ -26,7 +26,7 @@ The runtime has two launch paths from one GDScript source:
 | --- | --- |
 | `addons/agent_play/` | GDScript runtime: protocol/JSON/condition/manifest/replay helpers, `agent_play_harness.gd`, `agent_play_bridge.gd`, `agent_play_runner.gd` and the `*_main.gd` launchers |
 | `Fixture/` | Reference adapter (`FixtureAdapter.gd`) and headless self-check (`FixtureSandbox.gd`) |
-| `mcp-server/` | Node 22+ ESM MCP stdio server, CLI and tests. Uses only Node built-ins. |
+| `mcp-server/` | Node 22+ ESM MCP stdio server, CLI, release helper and tests. Uses only Node built-ins. |
 | `docs/` | [Adapting your game](adapting.md), [MCP clients](clients.md), [protocol](protocol.md), [security](security.md), [demo media](media/README.md). Keep them in sync with behaviour and limits. |
 | Contributor docs | [CONTRIBUTING.md](../CONTRIBUTING.md), [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md), [SECURITY.md](../SECURITY.md). |
 
@@ -71,6 +71,10 @@ working Godot 4.3+ executable.
 - If Godot is unavailable, state which checks you could not run and why instead of substituting them.
 - CI (`.github/workflows/ci.yml`) runs all of the above in the `Build & Test` job, which is required
   to merge; do not rename that job.
+- Release metadata and packaging are checked by
+  `node mcp-server/scripts/release.mjs check --tag vX.Y.Z` and
+  `node mcp-server/scripts/release.mjs smoke --tag vX.Y.Z`; `smoke` also runs inside the Node unit
+  tests and in `Build & Test`.
 
 ## Invariants and constraints
 
@@ -81,9 +85,12 @@ working Godot 4.3+ executable.
 - **Runtime loading.** GDScript runtime modules must not `preload("res://addons/...")`; load
   sibling modules from `get_script().resource_path.get_base_dir()` so the same files run from the
   package path (no-addon runtime) and from `res://addons/agent_play/` (addon mode).
-- **Versioning.** `protocolVersion` and replay `schemaVersion` are `1`; the observation schema
-  version is owned by the adapter. Bump them only for breaking changes and update the addon/runtime,
-  MCP server, tests and [protocol.md](protocol.md) together.
+- **Versioning.** Package releases follow SemVer (`package.json` and `SERVER_VERSION` in
+  `mcp-server/src/protocol.js` stay in sync); `protocolVersion` is `1`, replay `schemaVersion` is `2`
+  (`schemaVersion: 1` replays remain readable) and the observation schema version is owned by the
+  adapter. Bump compatibility versions only for breaking changes and update the addon/runtime, MCP
+  server, tests and [protocol.md](protocol.md) together; see [Versioning](protocol.md#versioning)
+  and [Releases and versioning](#releases-and-versioning).
 - **Godot-owned files.** Never edit `*.tscn`, `*.tres`, `project.godot`, `*.import`, `*.cfg` or
   `.godot/` by hand, by patch or by script. Scene and resource changes belong in the Godot editor
   (use an editor MCP tool when one is connected); otherwise stop and give exact editor steps.
@@ -108,17 +115,120 @@ working Godot 4.3+ executable.
 ## Tests
 
 - `Fixture/FixtureSandbox.gd` covers the core rules (canonical JSON, manifest validation, condition
-  parsing/evaluation, replay build/parse) and the reference adapter/harness (seeding,
-  normalization, pause/resume, batch parity, repeated determinism, scenarios, replay verification).
+  parsing/evaluation, replay v2 metadata build/parse and v1 compatibility) and the reference
+  adapter/harness (seeding, normalization, pause/resume, batch parity, repeated determinism,
+  scenarios, replay verification).
 - `mcp-server/test/unit.test.mjs` covers CLI parsing, launch-mode validation, the addon installer,
-  GDScript adapter scaffold generation, client config generation, tool schema generation and strict
-  argument validation.
+  GDScript adapter scaffold generation, client config generation, tool schema generation, replay
+  envelope parsing, `replay-diff` output, strict argument validation, release version checks, zip
+  packaging and the release artifact smoke test.
 - `mcp-server/test/integration.test.mjs` covers the full MCP server <-> Godot bridge flow using the
-  fixture adapter in the default no-addon mode, an installed addon runtime, generated client configs
-  and the generated GDScript adapter scaffold with the bundled runtime.
+  fixture adapter in the default no-addon mode, replay metadata compatibility (v1 and v2) and
+  `replay-diff`, an installed addon runtime, generated client configs and the generated GDScript
+  adapter scaffold with the bundled runtime.
 - Add focused tests for behaviour the change introduces or fixes (including edge cases) in the
   existing test files (`Fixture/FixtureSandbox.gd`, `mcp-server/test/*.test.mjs`). Do not delete,
   skip or loosen a failing test to get green.
+
+## Releases and versioning
+
+Package releases follow SemVer and are published as GitHub Releases with pinned source archives.
+Package versions are independent from `protocolVersion` (`1`), replay `schemaVersion` (currently `2`,
+accepting `1`) and the adapter-owned `observationSchemaVersion`; the full policy (including pre-1.0
+rules) is in [protocol.md](protocol.md#versioning).
+
+### Version bump checklist
+
+Bump these files together before tagging a release. The runtime is GDScript: there is no C# project
+to bump, and C# files must not be added or edited for a release.
+
+- [ ] `package.json` — `version` is the source of truth for the release (`X.Y.Z`).
+- [ ] `mcp-server/src/protocol.js` — keep `SERVER_VERSION` equal to `package.json` `version`.
+- [ ] `CHANGELOG.md` — move the `Unreleased` entries under `## [X.Y.Z] - YYYY-MM-DD`; the GitHub
+      Release notes are generated from that section.
+- [ ] `docs/protocol.md` — update the versioning policy, limits table and protocol details (including
+      replay metadata and `replay-diff` output when the replay schema changes) when a compatibility
+      version or the contract changes.
+- [ ] If the change is breaking or changes the replay envelope: bump `PROTOCOL_VERSION` in
+      `mcp-server/src/protocol.js` and `CURRENT_VERSION` in
+      `addons/agent_play/agent_play_protocol.gd` for protocol changes; bump
+      `REPLAY_SCHEMA_VERSION`/`OLDEST_REPLAY_SCHEMA_VERSION` in `mcp-server/src/protocol.js` and
+      `CURRENT_SCHEMA_VERSION`/`OLDEST_SCHEMA_VERSION` in
+      `addons/agent_play/agent_play_replay_format.gd` with the matching parser in
+      `mcp-server/src/replay.js` for replay schema changes. Update `replay-diff`, the runtime, MCP
+      server, tests and docs together. `observationSchemaVersion` stays adapter-owned.
+- [ ] `README.md`, `docs/clients.md` and this file — only when commands, install paths or supported
+      versions change.
+- [ ] Run the verification commands and both release checks:
+
+```powershell
+node mcp-server/scripts/release.mjs check --tag v0.1.0
+node mcp-server/scripts/release.mjs smoke --tag v0.1.0
+```
+
+### Release artifacts
+
+`node mcp-server/scripts/release.mjs package --tag vX.Y.Z --out dist` builds
+`dist/godot-agent-play-vX.Y.Z.zip` with one root folder `godot-agent-play-vX.Y.Z/` containing
+`addons/agent_play/`, `mcp-server/`, `Fixture/`, `docs/` (Markdown only), `package.json`, `README.md`,
+`CHANGELOG.md` and `LICENSE`. The release workflow also attaches the npm tarball
+`godot-agent-play-X.Y.Z.tgz` (built with `npm pack`) and `SHA256SUMS.txt`.
+
+The smoke check extracts the zip into a temporary directory, validates the archive layout and
+required files, runs the extracted CLI with `--version`, then runs `install-addon` against a temporary
+Godot project (including overwrite refusal and `--force` reinstall) and validates the installed
+`agent_play_install.json` manifest against the release version. It needs Node.js only, not Godot. The
+same check runs inside the Node unit tests and in the `Build & Test` CI job.
+
+### Cutting a release
+
+Releases are cut by the maintainer from `main` once `Build & Test` is green and the version bump and
+changelog entries above are merged. The [Release workflow](../.github/workflows/release.yml) makes the
+first release a one-action step:
+
+1. Open the repository's **Actions** tab, select **Release**, choose **Run workflow** on `main`, and
+   leave `tag` empty to use `v<package.json version>` (or enter an explicit `vX.Y.Z`). Set
+   `dry_run` to build and smoke-test the artifacts without creating a tag or release.
+2. The workflow validates the tag against `package.json`, `SERVER_VERSION` and `CHANGELOG.md`, runs
+   the Godot and Node checks from CI, builds and smoke-tests the artifacts, creates the tag at
+   `main` HEAD and publishes the GitHub Release with the changelog section as notes and the artifacts
+   attached.
+3. Alternatively, push a `vX.Y.Z` tag on the release commit; the same workflow runs for `v*.*.*` tag
+   pushes and publishes the release for that tag.
+
+The workflow uses only `GITHUB_TOKEN`: `contents: read` for verification and packaging, and
+`contents: write` only in the publish job. A manual dispatch for an existing tag fails instead of
+overwriting a published release.
+
+### Pinned install and update
+
+Download `godot-agent-play-vX.Y.Z.zip` from the
+[Releases page](https://github.com/sighmonk/godot-agent-play/releases) and unzip it to a stable
+folder. Replace `X.Y.Z` with the release version (for example `0.1.0`).
+
+Windows (PowerShell):
+
+```powershell
+gh release download vX.Y.Z --repo sighmonk/godot-agent-play --pattern "godot-agent-play-vX.Y.Z.zip"
+Expand-Archive -Path "godot-agent-play-vX.Y.Z.zip" -DestinationPath "$env:USERPROFILE\tools"
+node "$env:USERPROFILE\tools\godot-agent-play-vX.Y.Z\mcp-server\bin\godot-agent-play.js" --version
+node "$env:USERPROFILE\tools\godot-agent-play-vX.Y.Z\mcp-server\bin\godot-agent-play.js" install-addon C:\path\to\your\game
+```
+
+macOS/Linux:
+
+```bash
+curl -fsSLO "https://github.com/sighmonk/godot-agent-play/releases/download/vX.Y.Z/godot-agent-play-vX.Y.Z.zip"
+unzip -q "godot-agent-play-vX.Y.Z.zip" -d "$HOME/tools"
+node "$HOME/tools/godot-agent-play-vX.Y.Z/mcp-server/bin/godot-agent-play.js" --version
+node "$HOME/tools/godot-agent-play-vX.Y.Z/mcp-server/bin/godot-agent-play.js" install-addon /path/to/your/game
+```
+
+Point the MCP client config at the extracted `mcp-server/bin/godot-agent-play.js` (see
+[clients.md](clients.md)). To update, download the new tag into a new folder, point the client at the
+new path and run `update-addon <project>` from that new release (or `install-addon <project> --force`)
+if you installed the addon; projects using the default no-addon runtime need only the client path
+update. Each release also attaches the npm tarball and `SHA256SUMS.txt` for checksum pinning.
 
 ## Git workflow and GitHub rules
 

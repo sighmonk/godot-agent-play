@@ -25,12 +25,15 @@
     "mcp-server/src",
     "docs",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
     "start": "node mcp-server/bin/godot-agent-play.js",
     "test": "node --test mcp-server/test/*.test.mjs",
     "test:unit": "node --test mcp-server/test/unit.test.mjs",
-    "test:integration": "node --test mcp-server/test/integration.test.mjs"
+    "test:integration": "node --test mcp-server/test/integration.test.mjs",
+    "release:check": "node mcp-server/scripts/release.mjs check",
+    "release:smoke": "node mcp-server/scripts/release.mjs smoke"
   }
 }

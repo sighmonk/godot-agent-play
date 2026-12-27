@@ -6,11 +6,16 @@ can drive the game: the client starts Node.js 22+ with
 and the server spawns Godot headlessly with the bundled GDScript runtime (`--script`) or your
 addon runtime/scene if you configure one. The adapter is game-owned; see [adapting.md](adapting.md).
 
-The MCP server is not published to npm yet. Use this repository checkout (or a release artifact once
-one is published) and point the client at its absolute `mcp-server/bin/godot-agent-play.js` path.
-The examples below use the default no-addon runtime (`--adapter`). If you installed the addon and
-want to pin its runtime, add `"--runtime", "res://addons/agent_play/agent_play_bridge_main.gd"`
-after `--adapter`; if you authored a bridge scene in the editor, replace `--adapter <path>` with
+The MCP server is distributed as GitHub Release artifacts rather than on the npm registry. Download
+the pinned `godot-agent-play-vX.Y.Z.zip` from the
+[Releases page](https://github.com/sighmonk/godot-agent-play/releases) (or use this repository
+checkout) and point the client at its absolute `mcp-server/bin/godot-agent-play.js` path. An npm
+tarball (`godot-agent-play-X.Y.Z.tgz`) is attached to each release for `npm install -g`
+installations. Pinned install and update commands are in
+[development.md](development.md#releases-and-versioning). The examples below use the default no-addon
+runtime (`--adapter`). If you installed the addon and want to pin its runtime, add
+`"--runtime", "res://addons/agent_play/agent_play_bridge_main.gd"` after `--adapter`; if you authored
+a bridge scene in the editor, replace `--adapter <path>` with
 `--bridge-scene res://AgentPlay/Bridge.tscn`.
 
 ## Generate a ready-to-paste config
@@ -363,7 +368,10 @@ The `godot-agent-play` MCP server drives this Godot game headlessly and determin
 - Start a run with `reset` and the scenario seed; run it with `run_until` using the scenario's
   policy, options and condition. Use `step` only for explicit per-tick actions.
 - Always confirm determinism with `save_replay` followed by `load_replay`; require `matches: true`
-  and `firstDifference: null`.
+  and `firstDifference: null`. If a replay diverges or is rejected, run
+  `godot-agent-play replay-diff <a.json> <b.json>` (optionally with `--schema` or
+  `--project`/`--adapter`) to inspect metadata, seed, input and the first observation's
+  field-level differences before re-recording.
 - Do not assume wall-clock timing or real frame deltas: gameplay advances fixed physics ticks and is
   paused between calls. `run_until` stops with `outcome` `condition`, `halted` or `timeout`; check
   the outcome instead of assuming success.

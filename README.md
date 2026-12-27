@@ -48,8 +48,13 @@ replay format and local MCP server are generic and work the same for every game.
 - **Local MCP server** — dependency-free Node 22+ stdio server exposing `reset`, `observe`, `step`,
   `run_until`, `list_scenarios`, `save_replay` and `load_replay`, with tool schemas generated from
   your manifest.
-- **Deterministic replays** — seed, normalized per-tick actions and the canonical observation trace,
-  compared byte-for-byte on `load_replay`.
+- **Deterministic replays** — self-describing `schemaVersion` 2 replays record adapter, protocol,
+  observation-schema and manifest-hash metadata alongside the seed, normalized per-tick actions and
+  canonical observation trace; `load_replay` checks the metadata and compares byte-for-byte, and
+  `schemaVersion` 1 replays are still accepted.
+- **Replay diff CLI** — `godot-agent-play replay-diff <a.json> <b.json>` reports metadata, seed,
+  input and JSON-pointer field differences, optionally annotated with the adapter's observation
+  schema.
 - **Two launch modes, one code base** — default no-addon runtime launched with `--script`, or an
   optional `addons/agent_play/` copy (or an editor-authored bridge scene).
 
@@ -71,8 +76,9 @@ node mcp-server/bin/godot-agent-play.js --project . --adapter res://Fixture/Fixt
 The demo drives the reference fixture over MCP and verifies a replay byte-for-byte. The last command
 starts the MCP stdio server and waits for JSON-RPC input. Ready-to-paste configs for VS Code Copilot,
 Claude Code, Claude Desktop, Codex CLI, Cursor, Windsurf, Cline and generic stdio clients are in
-[docs/clients.md](docs/clients.md). The CLI is not published to npm yet
-([#9](https://github.com/sighmonk/godot-agent-play/issues/9)); run it from this checkout until then.
+[docs/clients.md](docs/clients.md). The CLI is not published to the npm registry yet
+([#9](https://github.com/sighmonk/godot-agent-play/issues/9)); run it from this checkout or a pinned
+release archive (see [Releases](#releases)).
 
 ## Use it with your game
 
@@ -111,13 +117,39 @@ To pin the runtime inside the project, run `install-addon` (and later `update-ad
 `--runtime res://addons/agent_play/agent_play_bridge_main.gd`, or author a bridge scene in the Godot
 editor and use `--bridge-scene`.
 
+When a replay diverges or is rejected, `replay-diff` compares two replay files and prints metadata,
+seed, input and JSON-pointer field differences, optionally annotated with the adapter's observation
+schema; see [comparing replays](docs/protocol.md#comparing-replays).
+
+## Releases
+
+Pin a tagged release (SemVer) instead of tracking `main`. Download `godot-agent-play-vX.Y.Z.zip` from
+the [Releases page](https://github.com/sighmonk/godot-agent-play/releases), unzip it to a stable
+folder and point your MCP client at the extracted `mcp-server/bin/godot-agent-play.js`. Replace
+`X.Y.Z` with the release version (for example `0.1.0`):
+
+```powershell
+node C:\tools\godot-agent-play-vX.Y.Z\mcp-server\bin\godot-agent-play.js --version
+node C:\tools\godot-agent-play-vX.Y.Z\mcp-server\bin\godot-agent-play.js install-addon C:\path\to\your\game
+```
+
+To update, unzip the new `vX.Y.Z` release into a new folder, point the client at its
+`mcp-server/bin/godot-agent-play.js` and run `update-addon <project>` (or
+`install-addon <project> --force`) if you installed the addon. Each release also attaches the npm
+tarball and `SHA256SUMS.txt`. See
+[Releases and versioning](docs/development.md#releases-and-versioning) for the version bump checklist
+and release steps, and [protocol versioning](docs/protocol.md#versioning) for how package SemVer
+relates to `protocolVersion`, replay `schemaVersion` (currently `2`; `1` is still readable) and
+`observationSchemaVersion`.
+
 ## Documentation
 
 | I want to… | Read |
 | --- | --- |
 | Adapt my game: adapter contract, manifest, policies, determinism | [docs/adapting.md](docs/adapting.md) |
 | Connect VS Code Copilot, Claude, Codex, Cursor, Windsurf, Cline and more | [docs/clients.md](docs/clients.md) |
-| Understand the bridge protocol, conditions, replays, limits and versioning | [docs/protocol.md](docs/protocol.md) |
+| Understand the bridge protocol, conditions, replays, replay diffs, limits and versioning | [docs/protocol.md](docs/protocol.md) |
+| Pin, update or cut a tagged release; version bump checklist | [Releases and versioning](docs/development.md#releases-and-versioning) |
 | See the demo media and how it was captured | [docs/media/README.md](docs/media/README.md) |
 | Report a vulnerability or review the threat model | [SECURITY.md](SECURITY.md), [docs/security.md](docs/security.md) |
 | Contribute, run tests or prepare a change | [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) |
