@@ -21,6 +21,10 @@ npm-debug.log*
 # Local agent play runs, saved replays and MCP server artifacts
 .agent-play/
 .mcp/
+.ai-game-dev/
+addons/godot_mcp/
+.mcp.json
+Directory.Build.props
 
 # Local environment files (never commit secrets)
 .env

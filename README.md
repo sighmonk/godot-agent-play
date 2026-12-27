@@ -46,6 +46,7 @@ play and regression.
 | `mcp-server/` | Dependency-free Node MCP stdio server, CLI and tests |
 | `Tests/AgentPlay.Tests/` | xUnit tests for core rules (manifest, conditions, replay format) |
 | `docs/` | [Adapting your game](docs/adapting.md), [protocol](docs/protocol.md), [security](docs/security.md) |
+| [AGENTS.md](AGENTS.md) | Instructions for AI agents and contributors: stack, verification commands, invariants, Git workflow |
 
 ## Quick start
 
@@ -141,6 +142,9 @@ node --test mcp-server/test/integration.test.mjs
 
 CI runs the build, format check, xUnit tests, the headless fixture sandbox, both fixture scenarios
 and the Node unit and MCP integration tests.
+
+Changes follow the issue -> branch -> PR -> squash merge to main workflow described in
+[AGENTS.md](AGENTS.md); `main` requires a green CI run before merging.
 
 ## Security
 

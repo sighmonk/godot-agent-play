@@ -1,0 +1,38 @@
+name: Feature or task
+description: Propose a feature, refactor, documentation change or maintenance task.
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What problem does this solve and why should it be done?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: What is included in this issue, and what is explicitly out of scope?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Observable conditions that must hold when the work is complete.
+      placeholder: |
+        - [ ] ...
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification plan
+      description: Commands, tests or scenarios that will prove the acceptance criteria.
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Related protocol/version constraints, links or alternatives considered.

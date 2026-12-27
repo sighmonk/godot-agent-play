@@ -1,0 +1,75 @@
+name: Bug report
+description: Report incorrect behavior in the addon, fixture, MCP server or tooling.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report reproducible bugs here. For security issues, do not open a public issue; follow
+        `docs/security.md`.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Describe the actual behavior, including the exact error, observation difference or failing command.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Minimal steps, commands, seeds, scenarios, actions or replay names that reproduce the issue.
+      render: shell
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - addons/agent_play/Core
+        - addons/agent_play/Godot
+        - Fixture
+        - mcp-server
+        - Tests / CI
+        - Docs
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit or version
+      description: Commit SHA, branch or version where the bug occurs.
+      placeholder: "e.g. 1808c70 or 0.1.0"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Godot, .NET SDK, Node.js and operating system.
+      placeholder: |
+        Godot: 4.8 .NET
+        .NET SDK: 10.0.x
+        Node.js: 22.x
+        OS: Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: What must be true when the bug is fixed? Add a regression test where possible.
+      placeholder: |
+        - [ ] ...
+    validations:
+      required: true
