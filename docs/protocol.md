@@ -8,8 +8,8 @@ the README.
 
 The line protocol, condition language and replay format are independent of the Godot runtime
 version as long as the bridge implements this contract. The runtime is GDScript and requires Godot
-4.3 or newer with standard and .NET builds; see [README.md](../README.md#compatibility) for the full
-matrix. The bridge checks the engine version at startup and rejects Godot 4.2 and older with
+4.3 or newer with standard and .NET builds; see
+[adapting.md](adapting.md#supported-godot-versions) for the full matrix. The bridge checks the engine version at startup and rejects Godot 4.2 and older with
 `{"ready":false,"error":"..."}` and exit code 1 (Godot 4.2 cannot read piped stdin on Windows).
 Godot 3.x is not supported.
 
