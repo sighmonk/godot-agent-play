@@ -9,7 +9,8 @@ authentication layer. To report a vulnerability, follow the private process in
 
 - The MCP server is a child process launched by the local MCP client. It communicates over stdin and
   stdout only; it opens no network ports.
-- The server spawns your Godot executable with `--headless --path <project> <bridge-scene>`. The
+- The server spawns your Godot executable with `--headless --path <project> [extra Godot args]
+  <bridge-scene>` (extra args come only from the explicit `--godot-arg` server option). The
   Godot process runs with your user's permissions and can read and write files inside the project
   (for example replays). Treat access to the MCP server as equivalent to running the game locally.
 - The Godot process stdout is parsed for `@agent-play ` lines. Other game output is ignored for

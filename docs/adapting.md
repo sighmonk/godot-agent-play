@@ -73,6 +73,12 @@ Everything else is host code.
   them at `SceneTree.PhysicsFrame` (or equivalent deterministic point) with stable tie-breakers
   (combat order, sequence number, scene path) so replay results do not depend on physics overlap
   order.
+- If gameplay also advances in `_Process` or `SceneTreeTimer`s (session clocks, spawn timers, AI
+  state, pickups), launch the bridge with a fixed process step by passing
+  `--godot-arg=--fixed-fps --godot-arg=60` to the server (or `--fixed-fps 60` before the scene path
+  for a headless runner). Without it process deltas follow wall-clock frame pacing and replay
+  verification can diverge even when physics ticks are fixed; prefer moving gameplay timing into
+  `_PhysicsProcess` or an injected tick clock where practical.
 
 ## Manifest
 

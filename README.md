@@ -79,7 +79,10 @@ configuration:
 ```
 
 `--godot <path>` overrides the Godot executable; otherwise `GODOT_BIN`, `GODOT_PATH`, `GODOT`, the
-common Windows console path and `godot` on `PATH` are tried in order.
+common Windows console path and `godot` on `PATH` are tried in order. `--godot-arg <arg>` (repeatable,
+also `--godot-arg=<arg>`) inserts extra engine arguments before the bridge scene, for example
+`--godot-arg=--fixed-fps --godot-arg=60` when the game also ticks timers or gameplay logic in
+`_Process` and needs a fixed process step for deterministic replays.
 
 The MCP server is not published to npm yet; run it from a checkout or a release artifact once one is
 published. Copy-paste configs for VS Code Copilot, Claude Code, Claude Desktop, Codex CLI, Cursor,
