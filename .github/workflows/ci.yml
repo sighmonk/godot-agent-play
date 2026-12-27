@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_VERSION: "10.0.x"
+  GODOT_VERSION: "4.8.0"
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+
+jobs:
+  build-test:
+    name: Build & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Set up Godot (.NET)
+        uses: chickensoft-games/setup-godot@v2.4.3
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: true
+          include-templates: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Import Godot project
+        run: godot --headless --path . --import
+
+      - name: Restore and build
+        run: |
+          set -euo pipefail
+          dotnet restore Godot.AgentPlay.sln --nologo
+          dotnet build Godot.AgentPlay.sln -c Debug --no-restore --nologo
+
+      - name: Check formatting
+        run: dotnet format Godot.AgentPlay.sln --verify-no-changes --no-restore --verbosity minimal
+
+      - name: Run .NET tests
+        run: dotnet test Godot.AgentPlay.sln -c Debug --no-build --nologo
+
+      - name: Run fixture sandbox
+        run: |
+          set -euo pipefail
+          status=0
+          output="$(godot --headless --path . res://Fixture/FixtureSandbox.tscn 2>&1)" || status=$?
+          printf '%s\n' "$output"
+          if [ "$status" -ne 0 ] || ! grep -q '\[FixtureSandbox\] PASS' <<<"$output"; then
+            echo "::error::Fixture sandbox failed (exit ${status})."
+            exit 1
+          fi
+
+      - name: Run fixture scenarios with the headless runner
+        run: |
+          set -euo pipefail
+          for scenario in idle-2s first-kill; do
+            echo "::group::Scenario ${scenario}"
+            status=0
+            output="$(godot --headless --path . res://Fixture/FixtureRunner.tscn -- --scenario="${scenario}" 2>&1)" || status=$?
+            printf '%s\n' "$output"
+            if [ "$status" -ne 0 ] || ! grep -q '^DONE ' <<<"$output"; then
+              echo "::error::Fixture runner scenario failed: ${scenario} (exit ${status})."
+              exit 1
+            fi
+            echo "::endgroup::"
+          done
+
+      - name: Run Node unit tests
+        run: node --test mcp-server/test/unit.test.mjs
+
+      - name: Run MCP integration test
+        env:
+          GODOT_BIN: godot
+        run: node --test mcp-server/test/integration.test.mjs

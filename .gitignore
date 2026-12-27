@@ -1,0 +1,59 @@
+# Godot editor cache, imported state and imported resources
+.godot/
+*.translation
+/android/
+
+# C# / .NET build output
+**/bin/
+!mcp-server/bin/
+**/obj/
+*.csproj.user
+*.csproj.old*
+*.sln.DotSettings.user
+*.suo
+*.user
+*.pdb
+
+# Node tooling
+node_modules/
+npm-debug.log*
+
+# Local agent play runs, saved replays and MCP server artifacts
+.agent-play/
+.bot/
+.mcp/
+
+# Local environment files (never commit secrets)
+.env
+.env.*
+!.env.example
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# IDE and local editor settings
+.vs/
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+*.sublime-*
+
+# Local exports and packaged builds
+/Builds/
+/build/
+/dist/
+/Exports/
+/export/
+/artifacts/
+
+# OS metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/

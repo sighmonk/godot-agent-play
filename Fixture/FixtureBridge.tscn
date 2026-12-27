@@ -1,0 +1,10 @@
+[gd_scene format=3 uid="uid://k2whef4jqb3c"]
+
+[ext_resource type="Script" uid="uid://dag7irv8s1113" path="res://addons/agent_play/Godot/AgentPlayBridge.cs" id="1_3644s"]
+[ext_resource type="Script" uid="uid://c1p7pn6hdf4cw" path="res://Fixture/FixtureAdapter.cs" id="2_3nqj3"]
+
+[node name="FixtureBridge" type="Node" unique_id=688707423]
+script = ExtResource("1_3644s")
+
+[node name="Adapter" type="Node" parent="." unique_id=897076878]
+script = ExtResource("2_3nqj3")
