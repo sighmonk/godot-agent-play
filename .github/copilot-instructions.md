@@ -15,5 +15,8 @@ Non-negotiables:
 - Never edit Godot-owned files (`*.tscn`, `*.tres`, `project.godot`, `*.import`, `.godot/`) by hand.
 - Never commit local MCP/agent artifacts or secrets (`.ai-game-dev/`, `addons/godot_mcp/`, `.mcp/`,
   `.mcp.json`, `.vscode/`, `Directory.Build.props`, `.env`, `.agent-play/`, `bin/`, `obj/`).
-- Keep `protocolVersion`/`schemaVersion` compatible and update the addon and MCP server together.
+- Keep package version (`package.json` and `SERVER_VERSION` in `mcp-server/src/protocol.js`) and
+  `protocolVersion` (`1`)/replay `schemaVersion` (`2`, with `1` still readable) compatible; update
+  the addon, MCP server and `replay-diff` together and follow the
+  [release checklist](../docs/development.md#releases-and-versioning).
 - No agent attribution in commits, issues or PRs; never use `@copilot` or request Copilot reviews.

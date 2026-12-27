@@ -280,31 +280,67 @@ stalls cannot make a run unbounded.
 
 ## Versioning
 
-- **`protocolVersion`** is shared by the bridge ready handshake, the manifest and the MCP server.
-  The bridge and MCP server both reject a mismatch instead of guessing. Bump it for breaking
-  changes to the line protocol, manifest fields, condition grammar or replay envelope semantics.
-  It stays `1` for `schemaVersion` 2 replay envelopes: the metadata addition is additive and both
-  the bridge and MCP server accept v1 and v2 replay files.
-- **`observationSchemaVersion`** belongs to the adapter: bump it whenever observation fields change
-  and update scenario/condition expectations with it. `schemaVersion` 2 replays record it, so
-  `replay_verify` rejects a replay recorded against a different observation schema before replaying.
-- **Replay `schemaVersion`** versions the replay envelope. The current version is `2`; the oldest
-  readable version is `1`.
-  - `schemaVersion` 1 files contain only `schemaVersion`, `seed`, `ticks`, `inputs` and
-    `observations`. They remain readable by `replay_verify` and `replay-diff` and are not rewritten
-    automatically; see [Migrating `schemaVersion` 1 replays](#migrating-schemaversion-1-replays).
-  - `schemaVersion` 2 adds the required `metadata` object (`adapter`, `protocolVersion`,
-    `observationSchemaVersion`, `manifestHash`) and the optional `godotVersion`. `manifestHash` is
-    the SHA-256 of the canonical manifest JSON (`AgentPlayManifest.to_json()`), so a manifest
-    change makes `replay_verify` reject older v2 replays with an actionable error instead of
-    replaying them against a changed adapter.
-  - Unknown or missing envelope fields, unknown or missing required metadata fields and `metadata`
-    on a `schemaVersion` 1 replay are rejected. Because unknown fields are rejected, adding,
-    renaming or removing envelope/metadata fields is a schema change: bump `schemaVersion`, keep
-    `CURRENT_SCHEMA_VERSION`/`OLDEST_SCHEMA_VERSION` in `agent_play_replay_format.gd` and the
-    matching parser in `mcp-server/src/replay.js` in sync, and update `replay-diff` and this
-    document together.
-  - `godotVersion` is informational only and never causes a compatibility error.
-- **MCP server version** is reported in `initialize.serverInfo.version` and printed by `--version`.
-- Update `addons/agent_play` and the MCP server together; they are released from the same
-  repository and tested against each other.
+Two independent version axes are in use:
+
+- **Package version** (`MAJOR.MINOR.PATCH` in `package.json` and `SERVER_VERSION` in
+  `mcp-server/src/protocol.js`, kept in sync) follows SemVer and identifies the release you pin from
+  GitHub Releases. `godot-agent-play --version` and MCP `initialize.serverInfo.version` report it
+  without the tag's `v` prefix.
+- **Compatibility versions** are integers owned by the contract:
+  - **`protocolVersion`** is shared by the bridge ready handshake, the manifest and the MCP server.
+    The bridge and MCP server both reject a mismatch instead of guessing. Bump it for breaking
+    changes to the line protocol, manifest fields, condition grammar or replay envelope semantics.
+    It stays `1` for `schemaVersion` 2 replay envelopes: the metadata addition is additive and both
+    the bridge and MCP server accept v1 and v2 replay files.
+  - **`observationSchemaVersion`** belongs to the adapter: bump it whenever observation fields change
+    and update scenario/condition expectations with it. `schemaVersion` 2 replays record it, so
+    `replay_verify` rejects a replay recorded against a different observation schema before
+    replaying.
+  - **Replay `schemaVersion`** versions the replay envelope. The current version is `2`; the oldest
+    readable version is `1`.
+    - `schemaVersion` 1 files contain only `schemaVersion`, `seed`, `ticks`, `inputs` and
+      `observations`. They remain readable by `replay_verify` and `replay-diff` and are not rewritten
+      automatically; see [Migrating `schemaVersion` 1 replays](#migrating-schemaversion-1-replays).
+    - `schemaVersion` 2 adds the required `metadata` object (`adapter`, `protocolVersion`,
+      `observationSchemaVersion`, `manifestHash`) and the optional `godotVersion`. `manifestHash` is
+      the SHA-256 of the canonical manifest JSON (`AgentPlayManifest.to_json()`), so a manifest
+      change makes `replay_verify` reject older v2 replays with an actionable error instead of
+      replaying them against a changed adapter.
+    - Unknown or missing envelope fields, unknown or missing required metadata fields and `metadata`
+      on a `schemaVersion` 1 replay are rejected. Because unknown fields are rejected, adding,
+      renaming or removing envelope/metadata fields is a schema change: bump `schemaVersion`, keep
+      `CURRENT_SCHEMA_VERSION`/`OLDEST_SCHEMA_VERSION` in `agent_play_replay_format.gd` and the
+      matching parser in `mcp-server/src/replay.js` in sync, and update `replay-diff` and this
+      document together.
+    - `godotVersion` is informational only and never causes a compatibility error.
+
+Package SemVer policy:
+
+| Change | Package bump |
+| --- | --- |
+| Breaking change to the public contract: CLI flags or commands, MCP tool names/schemas, bridge line protocol, adapter contract, replay envelope, or dropping a supported Godot/Node.js version | **MAJOR** (`X`, or `Y` while `0.y.z`) |
+| Backwards-compatible feature: new optional manifest field, MCP tool, CLI option, policy/scenario feature, or a newly supported Godot/Node.js version | **MINOR** (`Y`, or `Z` while `0.y.z`) |
+| Backwards-compatible bug fix, docs, packaging, performance or internal refactor | **PATCH** (`Z`) |
+
+While the major version is `0` (`0.y.z`), the project follows SemVer's pre-1.0 convention: breaking
+changes bump the minor version, while backwards-compatible features and fixes bump the patch version.
+Pre-release tags use `-rc.N`, `-beta.N` and similar suffixes, for example `v0.2.0-rc.1`.
+
+Package and compatibility versions move together only when a change actually breaks the
+corresponding contract:
+
+- A breaking protocol or replay-envelope change bumps the package major version (or minor while
+  `0.y.z`) **and** the matching integer (`protocolVersion` and/or replay `schemaVersion`), and updates
+  the runtime, MCP server, tests, `replay-diff` and this document in the same release.
+- A backwards-compatible change bumps only the package minor/patch version; `protocolVersion` and
+  replay `schemaVersion` stay unchanged.
+- `observationSchemaVersion` is owned by each game's adapter and does not change with the package
+  version unless that adapter's observations change.
+- `protocolVersion`, replay `schemaVersion` and `observationSchemaVersion` are not package versions;
+  do not derive one from the other. Release tags (`vX.Y.Z`) are checked against `package.json`,
+  `SERVER_VERSION` and `CHANGELOG.md` with
+  `node mcp-server/scripts/release.mjs check --tag vX.Y.Z`.
+
+Update `addons/agent_play` and the MCP server together; they are released from the same repository and
+tested against each other. The release checklist and steps for cutting a release are in
+[development.md](development.md#releases-and-versioning).
