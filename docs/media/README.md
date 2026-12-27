@@ -13,6 +13,7 @@ MCP bridge.
 | [`ai-director-demo-chase.mp4`](ai-director-demo-chase.mp4) | Full-quality 940x648, 60 fps version of the same clip. |
 | [`ai-director-demo-chase-before.png`](ai-director-demo-chase-before.png) | Frame at 8.2 simulated seconds: 0 kills, 0 damage, full health. |
 | [`ai-director-demo-chase-after.png`](ai-director-demo-chase-after.png) | Frame at 15 simulated seconds: 4 kills, 20 damage, health 80%, director ratio `0.91 [FLOW]`. |
+| [`godot-logo.svg`](godot-logo.svg) | Godot Engine logo used in the README header; license in [`godot-logo.LICENSE.txt`](godot-logo.LICENSE.txt) (CC BY 4.0). |
 
 ## Fixture MCP flow (headless)
 
