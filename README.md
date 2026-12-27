@@ -153,11 +153,18 @@ and the Node unit and MCP integration tests.
 Changes follow the issue -> branch -> PR -> squash merge to main workflow described in
 [AGENTS.md](AGENTS.md); `main` requires a green CI run before merging.
 
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, verification
+commands and the issue -> branch -> PR -> squash merge workflow, [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+for community expectations and [SECURITY.md](SECURITY.md) to report vulnerabilities privately.
+
 ## Security
 
 This is local development tooling. Do not ship the addon, bridge scenes, MCP server or replay files
 in exported games, and do not expose the stdio server to untrusted networks. See
-[docs/security.md](docs/security.md).
+[docs/security.md](docs/security.md) for the threat model and [SECURITY.md](SECURITY.md) for private
+vulnerability reporting.
 
 ## Versioning
 
