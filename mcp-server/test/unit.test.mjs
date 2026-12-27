@@ -28,6 +28,21 @@ import {
 } from "../src/replay-diff.js";
 import { initAdapter, ScaffoldError } from "../src/scaffold.js";
 import { buildTools, validateManifest } from "../src/server.js";
+import {
+  buildReleaseNotes,
+  checkRelease,
+  createZip,
+  extractChangelogSection,
+  extractZip,
+  packageRelease,
+  parseReleaseArgs,
+  parseReleaseTag,
+  readZip,
+  ReleaseError,
+  smokeTestRelease,
+  validateArchiveLayout,
+  validateRelease,
+} from "../scripts/release.mjs";
 
 const tempDirs = [];
 
@@ -810,9 +825,13 @@ test("package manifest names the CLI and protocol constants stay aligned", () =>
   const pkg = JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8"));
   assert.equal(pkg.name, SERVER_NAME);
   assert.equal(pkg.version, SERVER_VERSION);
+  assert.match(pkg.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
   assert.equal(pkg.bin["godot-agent-play"], "mcp-server/bin/godot-agent-play.js");
   assert.equal(pkg.type, "module");
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes("addons/agent_play"));
+  assert.ok(pkg.files.includes("CHANGELOG.md"));
+  assert.equal(pkg.scripts["release:check"], "node mcp-server/scripts/release.mjs check");
+  assert.equal(pkg.scripts["release:smoke"], "node mcp-server/scripts/release.mjs smoke");
   assert.equal(REPLAY_SCHEMA_VERSION, 2);
   assert.equal(OLDEST_REPLAY_SCHEMA_VERSION, 1);
 });
@@ -1455,4 +1474,165 @@ test("replay-diff command prints readable diffs and exit codes", () => {
   const help = run(["--help"]);
   assert.equal(help.status, 0);
   assert.match(help.stdout, /replay-diff/);
+});
+
+test("release tag checks enforce SemVer and keep package, server and changelog versions aligned", () => {
+  assert.deepEqual(parseReleaseTag("v0.1.0"), { tag: "v0.1.0", version: "0.1.0", prerelease: false });
+  assert.deepEqual(parseReleaseTag("v1.2.3-rc.1"), {
+    tag: "v1.2.3-rc.1",
+    version: "1.2.3-rc.1",
+    prerelease: true,
+  });
+  for (const invalid of ["0.1.0", "v0.1", "v01.2.3", "v1.2.3/evil", " v0.1.0", ""]) {
+    assert.throws(() => parseReleaseTag(invalid), (error) => error instanceof ReleaseError);
+  }
+
+  const changelog = [
+    "# Changelog",
+    "",
+    "## [Unreleased]",
+    "",
+    "## [0.1.0] - 2026-12-27",
+    "",
+    "### Added",
+    "",
+    "- Thing.",
+    "",
+    "## [0.0.9] - 2026-01-01",
+    "",
+    "- Old.",
+    "",
+  ].join("\n");
+  assert.equal(extractChangelogSection(changelog, "0.1.0"), "### Added\n\n- Thing.");
+  assert.equal(extractChangelogSection(changelog, "9.9.9"), null);
+  assert.throws(
+    () =>
+      validateRelease({
+        tag: "v0.2.0",
+        packageVersion: "0.1.0",
+        serverVersion: "0.1.0",
+        changelog,
+      }),
+    (error) => error instanceof ReleaseError && /does not match package\.json/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      validateRelease({
+        tag: "v0.1.0",
+        packageVersion: "0.1.0",
+        serverVersion: "0.1.1",
+        changelog,
+      }),
+    (error) =>
+      error instanceof ReleaseError && /SERVER_VERSION.*does not match/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      validateRelease({
+        tag: "v0.1.0",
+        packageVersion: "0.1.0",
+        serverVersion: "0.1.0",
+        changelog: "# Changelog\n\n## [Unreleased]\n",
+      }),
+    (error) => error instanceof ReleaseError && /has no "## \[0\.1\.0\]"/.test(error.message),
+  );
+  const info = checkRelease({ tag: `v${SERVER_VERSION}` });
+  assert.equal(info.version, SERVER_VERSION);
+  assert.ok(info.changelogSection.length > 0);
+});
+
+test("release packaging builds a reproducible zip and smoke-tests install-addon", () => {
+  const outDir = tempDir("gap-release-dist-");
+  const first = packageRelease({ tag: `v${SERVER_VERSION}`, outDir });
+  const second = packageRelease({ tag: `v${SERVER_VERSION}`, outDir });
+  assert.equal(first.archiveName, `godot-agent-play-v${SERVER_VERSION}.zip`);
+  assert.equal(first.version, SERVER_VERSION);
+  assert.ok(existsSync(first.archivePath));
+  const rootPrefix = `godot-agent-play-v${SERVER_VERSION}/`;
+  assert.ok(first.files.every((name) => name.startsWith(rootPrefix)));
+  assert.ok(first.files.includes(`${rootPrefix}addons/agent_play/agent_play_bridge_main.gd`));
+  assert.ok(first.files.includes(`${rootPrefix}mcp-server/bin/godot-agent-play.js`));
+  assert.ok(first.files.includes(`${rootPrefix}CHANGELOG.md`));
+  assert.ok(!first.files.some((name) => name.includes("/docs/media/")));
+
+  const firstZip = readFileSync(first.archivePath);
+  const secondZip = readFileSync(second.archivePath);
+  assert.ok(firstZip.equals(secondZip), "release zip should be reproducible");
+
+  const layout = validateArchiveLayout({ zipBuffer: firstZip, tag: `v${SERVER_VERSION}` });
+  assert.equal(layout.version, SERVER_VERSION);
+  assert.ok(layout.files.includes("docs/development.md"));
+  assert.throws(
+    () => validateArchiveLayout({ zipBuffer: firstZip, tag: "v9.9.9" }),
+    (error) => error instanceof ReleaseError,
+  );
+
+  const result = smokeTestRelease({ tag: `v${SERVER_VERSION}` });
+  assert.equal(result.tag, `v${SERVER_VERSION}`);
+  assert.equal(result.version, SERVER_VERSION);
+  assert.ok(result.files > 20);
+
+  const artifactResult = smokeTestRelease({
+    tag: `v${SERVER_VERSION}`,
+    artifactPath: first.archivePath,
+  });
+  assert.equal(artifactResult.version, SERVER_VERSION);
+
+  const extracted = extractZip(firstZip, tempDir("gap-release-unzip-"));
+  assert.ok(extracted.includes(`${rootPrefix}package.json`));
+});
+
+test("release zip reader rejects unsafe paths and invalid archives", () => {
+  const unsafe = createZip([{ name: "godot-agent-play-v0.1.0/../evil", data: Buffer.from("x") }]);
+  assert.throws(
+    () => readZip(unsafe),
+    (error) => error instanceof ReleaseError && /Unsafe archive entry name/.test(error.message),
+  );
+  assert.throws(
+    () => readZip(Buffer.from("not a zip file")),
+    (error) => error instanceof ReleaseError && /not a valid ZIP file/.test(error.message),
+  );
+});
+
+test("release notes and CLI commands drive the release flow", () => {
+  const scriptPath = join(PACKAGE_ROOT, "mcp-server", "scripts", "release.mjs");
+  const notes = buildReleaseNotes({ tag: `v${SERVER_VERSION}` });
+  assert.match(notes, /^### Added/m);
+  assert.ok(notes.includes(`godot-agent-play-v${SERVER_VERSION}.zip`));
+  assert.ok(notes.includes(`godot-agent-play-${SERVER_VERSION}.tgz`));
+  assert.match(notes, /--version/);
+  assert.match(notes, /install-addon/);
+  assert.match(notes, /docs\/development\.md#releases-and-versioning/);
+
+  const notesPath = join(tempDir("gap-release-cli-"), "notes.md");
+  const runCli = (args) =>
+    spawnSync(process.execPath, [scriptPath, ...args], { encoding: "utf8", windowsHide: true });
+  const check = runCli(["check", "--tag", `v${SERVER_VERSION}`]);
+  assert.equal(check.status, 0, check.stderr);
+  assert.ok(check.stdout.includes(`Release v${SERVER_VERSION} is ready`));
+  const wrongTag = runCli(["check", "--tag", "v9.9.9"]);
+  assert.equal(wrongTag.status, 1);
+  assert.match(wrongTag.stderr, /does not match package\.json/);
+  const notesResult = runCli(["notes", "--tag", `v${SERVER_VERSION}`, "--out", notesPath]);
+  assert.equal(notesResult.status, 0, notesResult.stderr);
+  assert.equal(readFileSync(notesPath, "utf8"), notes);
+  const smoke = runCli(["smoke", "--tag", `v${SERVER_VERSION}`]);
+  assert.equal(smoke.status, 0, smoke.stderr);
+  assert.match(smoke.stdout, /Release smoke test passed/);
+  assert.match(runCli(["--help"]).stdout, /Usage:/);
+  assert.equal(runCli(["bogus"]).status, 1);
+  assert.equal(runCli(["check", "--bogus", "x"]).status, 1);
+  assert.equal(runCli(["check", "--tag"]).status, 1);
+
+  assert.throws(() => parseReleaseArgs(["bogus"]), (error) => error instanceof ReleaseError);
+  assert.throws(
+    () => parseReleaseArgs(["check", "--out", "x"]),
+    (error) => error instanceof ReleaseError,
+  );
+  assert.deepEqual(parseReleaseArgs(["package", "--tag=v1.0.0", "--out=dist"]), {
+    command: "package",
+    tag: "v1.0.0",
+    out: "dist",
+    artifact: "",
+  });
 });

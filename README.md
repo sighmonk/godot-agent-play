@@ -101,6 +101,26 @@ When a replay diverges or is rejected, `replay-diff` compares two replay files a
 seed, input and JSON-pointer field differences, optionally annotated with the adapter's observation
 schema; see [comparing replays](docs/protocol.md#comparing-replays).
 
+## Releases
+
+Pin a tagged release (SemVer) instead of tracking `main`. Download `godot-agent-play-vX.Y.Z.zip` from
+the [Releases page](https://github.com/sighmonk/godot-agent-play/releases), unzip it to a stable
+folder and point your MCP client at the extracted `mcp-server/bin/godot-agent-play.js`. Replace
+`X.Y.Z` with the release version (for example `0.1.0`):
+
+```powershell
+node C:\tools\godot-agent-play-vX.Y.Z\mcp-server\bin\godot-agent-play.js --version
+node C:\tools\godot-agent-play-vX.Y.Z\mcp-server\bin\godot-agent-play.js install-addon C:\path\to\your\game
+```
+
+To update, unzip the new `vX.Y.Z` release into a new folder, point the client at its
+`mcp-server/bin/godot-agent-play.js` and rerun `install-addon <project> --force` if you installed the
+addon. Each release also attaches the npm tarball and `SHA256SUMS.txt`. See
+[Releases and versioning](docs/development.md#releases-and-versioning) for the version bump checklist
+and release steps, and [protocol versioning](docs/protocol.md#versioning) for how package SemVer
+relates to `protocolVersion`, replay `schemaVersion` (currently `2`; `1` is still readable) and
+`observationSchemaVersion`.
+
 ## Documentation
 
 | I want to… | Read |
@@ -108,6 +128,7 @@ schema; see [comparing replays](docs/protocol.md#comparing-replays).
 | Adapt my game: adapter contract, manifest, policies, determinism | [docs/adapting.md](docs/adapting.md) |
 | Connect VS Code Copilot, Claude, Codex, Cursor, Windsurf, Cline and more | [docs/clients.md](docs/clients.md) |
 | Understand the bridge protocol, conditions, replays, replay diffs, limits and versioning | [docs/protocol.md](docs/protocol.md) |
+| Pin, update or cut a tagged release; version bump checklist | [Releases and versioning](docs/development.md#releases-and-versioning) |
 | See the demo media and how it was captured | [docs/media/README.md](docs/media/README.md) |
 | Report a vulnerability or review the threat model | [SECURITY.md](SECURITY.md), [docs/security.md](docs/security.md) |
 | Contribute, run tests or prepare a change | [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) |
