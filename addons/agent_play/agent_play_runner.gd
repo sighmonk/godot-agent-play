@@ -73,6 +73,10 @@ func _run() -> void:
 		_fail(harness_error)
 		return
 	_harness = harness
+	var strict_text := OS.get_environment("AGENT_PLAY_STRICT_AUDIT").strip_edges().to_lower()
+	harness.audit_strict = strict_text == "1" or strict_text == "true" or strict_text == "yes" or strict_text == "on"
+	for warning in harness.audit_warnings:
+		print("AUDIT %s: %s" % [str(warning["code"]), str(warning["message"])])
 	await _run_policy(manifest, argument_values, adapter, harness)
 
 func _run_policy(manifest, argument_values: Dictionary, adapter, harness) -> void:

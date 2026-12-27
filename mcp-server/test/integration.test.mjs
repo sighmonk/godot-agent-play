@@ -131,9 +131,10 @@ function startMcpProcess(command, commandArgs, cwd) {
   return { child, request, notify, close, stderr: () => stderr };
 }
 
-function startBridgeProcess(command, commandArgs, cwd) {
+function startBridgeProcess(command, commandArgs, cwd, options = {}) {
   const child = spawn(command, commandArgs, {
     cwd,
+    env: options.env,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
@@ -219,8 +220,9 @@ function startBridgeProcess(command, commandArgs, cwd) {
       child.kill();
     }, 5000);
     timer.unref?.();
-    await exitPromise;
+    const result = await exitPromise;
     clearTimeout(timer);
+    return result;
   }
 
   return { send, waitFor, close, stderr: () => stderr };
@@ -867,6 +869,296 @@ test("generated GDScript adapter runs with the bundled no-addon runtime", { time
   } finally {
     await bridge.close();
   }
+});
+
+test("bridge startup audit reports sorted warnings and strict mode refuses to start", { timeout: 120000 }, async () => {
+  const bridgeMain = join(PACKAGE_ROOT, "addons", "agent_play", "agent_play_bridge_main.gd");
+  const args = [
+    "--headless",
+    "--path",
+    PACKAGE_ROOT,
+    "--script",
+    bridgeMain,
+    "--",
+    "--adapter=res://Fixture/AuditTrapAdapter.gd",
+  ];
+  const bridge = startBridgeProcess(resolveGodotPath(), args, PACKAGE_ROOT);
+  try {
+    const ready = await bridge.waitFor((message) => message.ready === true);
+    assert.equal(ready.protocolVersion, PROTOCOL_VERSION);
+    assert.ok(Array.isArray(ready.warnings), "ready message must include audit warnings");
+    assert.deepEqual(
+      ready.warnings.map((warning) => warning.code),
+      [
+        "adapter_not_pausable",
+        "always_process_mode",
+        "always_process_mode",
+        "process_gameplay",
+        "always_process_mode",
+      ],
+    );
+    assert.match(ready.warnings[1].message, /Adapter\/AlwaysAlpha/);
+    assert.match(ready.warnings[2].message, /Adapter\/AlwaysMutator/);
+    assert.match(ready.warnings[3].message, /Adapter\/AlwaysMutator/);
+    assert.match(ready.warnings[4].message, /Adapter\/AlwaysZeta/);
+    bridge.send({ id: 1, cmd: "audit" });
+    const audit = await bridge.waitFor((message) => message.id === 1);
+    assert.equal(audit.ok, true);
+    assert.equal(audit.strict, false);
+    assert.deepEqual(audit.warnings, ready.warnings);
+    assert.equal(bridge.stderr(), "");
+  } finally {
+    await bridge.close();
+  }
+
+  const strictBridge = startBridgeProcess(resolveGodotPath(), args, PACKAGE_ROOT, {
+    env: { ...process.env, AGENT_PLAY_STRICT_AUDIT: "1" },
+  });
+  try {
+    const failed = await strictBridge.waitFor((message) => message.ready === false);
+    assert.match(failed.error, /Determinism audit failed in strict mode/);
+    assert.match(failed.error, /adapter_not_pausable/);
+    const exit = await strictBridge.close();
+    assert.notEqual(exit.code, 0);
+  } finally {
+    await strictBridge.close();
+  }
+
+  const mcpClient = startMcpClient([
+    "--project",
+    PACKAGE_ROOT,
+    "--godot",
+    resolveGodotPath(),
+    "--adapter",
+    "res://Fixture/AuditTrapAdapter.gd",
+  ]);
+  try {
+    await mcpClient.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "godot-agent-play-audit-test", version: "0.1.0" },
+    });
+    mcpClient.notify("notifications/initialized");
+    const listed = await mcpClient.request("tools/list");
+    assert.equal(listed.tools.length, 7);
+    assert.match(mcpClient.stderr(), /audit warning \[adapter_not_pausable\]/);
+    assert.match(mcpClient.stderr(), /audit warning \[always_process_mode\]/);
+  } finally {
+    await mcpClient.close();
+  }
+});
+
+test("verify-replay CLI checks repeated fixture replays in fast and realtime modes", { timeout: 240000 }, async () => {
+  const replaysDir = tempDir("gap-verify-replays-");
+  const godotPath = resolveGodotPath();
+  const adapterPath = "res://Fixture/FixtureAdapter.gd";
+  const client = startMcpClient([
+    "--project",
+    PACKAGE_ROOT,
+    "--godot",
+    godotPath,
+    "--adapter",
+    adapterPath,
+    "--replays-dir",
+    replaysDir,
+  ]);
+  try {
+    await client.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "godot-agent-play-verify-test", version: "0.1.0" },
+    });
+    client.notify("notifications/initialized");
+    await okTool(client, "reset", { seed: 24301 });
+    const stepped = await okTool(client, "step", {
+      actions: { moveZ: 1, attack: true },
+      ticks: 8,
+    });
+    assert.equal(stepped.tick, 8);
+    const saved = await okTool(client, "save_replay", { name: "short-run" });
+    assert.equal(saved.ticks, 8);
+    assert.equal(saved.observations, 9);
+  } finally {
+    await client.close();
+  }
+
+  const binPath = join(PACKAGE_ROOT, "mcp-server", "bin", "godot-agent-play.js");
+  const commonArgs = [
+    "--project",
+    PACKAGE_ROOT,
+    "--godot",
+    godotPath,
+    "--adapter",
+    adapterPath,
+    "--replays-dir",
+    replaysDir,
+  ];
+  const runCli = (args, timeout = 120000) =>
+    spawnSync(process.execPath, [binPath, ...args], {
+      cwd: PACKAGE_ROOT,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout,
+    });
+
+  const fast = runCli(["verify-replay", "short-run", ...commonArgs, "--repeat", "10"]);
+  assert.equal(fast.status, 0, `${fast.stdout}\n${fast.stderr}`);
+  assert.match(fast.stdout, /^PASS verify-replay /);
+  assert.match(fast.stdout, /ticks=8 repeats=10 mode=fast/);
+  assert.equal(fast.stderr, "");
+
+  const replayFile = join(replaysDir, "short-run.json");
+  const realtime = runCli([
+    "verify-replay",
+    replayFile,
+    ...commonArgs,
+    "--repeat",
+    "1",
+    "--realtime",
+  ]);
+  assert.equal(realtime.status, 0, `${realtime.stdout}\n${realtime.stderr}`);
+  assert.match(realtime.stdout, /ticks=8 repeats=1 mode=realtime/);
+  assert.equal(realtime.stderr, "");
+
+  const savedDocument = JSON.parse(readFileSync(replayFile, "utf8"));
+  assert.equal(savedDocument.schemaVersion, 2);
+  assert.equal(savedDocument.metadata.adapter, "fixture");
+  const legacyV1 = { ...savedDocument, schemaVersion: 1 };
+  delete legacyV1.metadata;
+  writeFileSync(join(replaysDir, "legacy-v1.json"), JSON.stringify(legacyV1));
+  const legacy = runCli([
+    "verify-replay",
+    "legacy-v1",
+    ...commonArgs,
+    "--repeat",
+    "2",
+    "--realtime",
+  ]);
+  assert.equal(legacy.status, 0, `${legacy.stdout}\n${legacy.stderr}`);
+  assert.match(legacy.stdout, /ticks=8 repeats=2 mode=realtime/);
+  assert.equal(legacy.stderr, "");
+
+  const incompatible = JSON.parse(readFileSync(replayFile, "utf8"));
+  incompatible.metadata.adapter = "other";
+  writeFileSync(join(replaysDir, "other-adapter.json"), JSON.stringify(incompatible));
+  const incompatibleRun = runCli(["verify-replay", "other-adapter", ...commonArgs]);
+  assert.equal(incompatibleRun.status, 1, `${incompatibleRun.stdout}\n${incompatibleRun.stderr}`);
+  assert.match(
+    incompatibleRun.stderr,
+    /Incompatible replay: Replay adapter 'other' does not match the current adapter 'fixture'\./,
+  );
+
+  const tampered = JSON.parse(readFileSync(replayFile, "utf8"));
+  tampered.observations[2] = { tampered: true };
+  const tamperedPath = join(replaysDir, "tampered.json");
+  writeFileSync(tamperedPath, JSON.stringify(tampered));
+
+  const mismatchFast = runCli(["verify-replay", "tampered", ...commonArgs, "--repeat", "10"]);
+  assert.equal(mismatchFast.status, 2, `${mismatchFast.stdout}\n${mismatchFast.stderr}`);
+  assert.match(mismatchFast.stdout, /^FAIL verify-replay /);
+  assert.match(mismatchFast.stdout, /repeat=1\/10 mode=fast mismatch at tick 2/);
+  assert.match(mismatchFast.stdout, /expected: \{"tampered":true\}/);
+  assert.match(mismatchFast.stdout, /actual: .*"tick":2/);
+
+  const mismatchRealtime = runCli([
+    "verify-replay",
+    tamperedPath,
+    ...commonArgs,
+    "--repeat",
+    "2",
+    "--realtime",
+  ]);
+  assert.equal(mismatchRealtime.status, 2, `${mismatchRealtime.stdout}\n${mismatchRealtime.stderr}`);
+  assert.match(mismatchRealtime.stdout, /repeat=1\/2 mode=realtime mismatch at tick 2/);
+
+  const missing = runCli(["verify-replay", "does-not-exist", ...commonArgs]);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /Replay not found:/);
+
+  const strictAudit = runCli([
+    "verify-replay",
+    "short-run",
+    "--project",
+    PACKAGE_ROOT,
+    "--godot",
+    godotPath,
+    "--adapter",
+    "res://Fixture/AuditTrapAdapter.gd",
+    "--replays-dir",
+    replaysDir,
+    "--strict-audit",
+  ]);
+  assert.equal(strictAudit.status, 1, `${strictAudit.stdout}\n${strictAudit.stderr}`);
+  assert.match(strictAudit.stderr, /Determinism audit failed in strict mode/);
+  assert.match(strictAudit.stderr, /adapter_not_pausable/);
+
+  const runtimeProject = tempDir("gap-verify-runtime-");
+  writeFileSync(
+    join(runtimeProject, "project.godot"),
+    ['config_version=5', "", "[application]", "", 'config/name="VerifyRuntime"', ""].join("\n"),
+  );
+  cpSync(join(PACKAGE_ROOT, "addons", "agent_play"), join(runtimeProject, "addons", "agent_play"), {
+    recursive: true,
+  });
+  mkdirSync(join(runtimeProject, "Fixture"), { recursive: true });
+  writeFileSync(
+    join(runtimeProject, "Fixture", "FixtureAdapter.gd"),
+    readFileSync(join(PACKAGE_ROOT, "Fixture", "FixtureAdapter.gd"), "utf8"),
+  );
+  const runtimeReplayDir = join(runtimeProject, ".agent-play", "replays");
+  mkdirSync(runtimeReplayDir, { recursive: true });
+  cpSync(replayFile, join(runtimeReplayDir, "short-run.json"));
+  const runtime = runCli([
+    "verify-replay",
+    "short-run",
+    "--project",
+    runtimeProject,
+    "--godot",
+    godotPath,
+    "--adapter",
+    adapterPath,
+    "--runtime",
+    "res://addons/agent_play/agent_play_bridge_main.gd",
+    "--repeat",
+    "3",
+    "--strict-audit",
+  ]);
+  assert.equal(runtime.status, 0, `${runtime.stdout}\n${runtime.stderr}`);
+  assert.match(runtime.stdout, /ticks=8 repeats=3 mode=fast/);
+
+  const sceneDir = join(runtimeProject, "AgentPlay");
+  mkdirSync(sceneDir, { recursive: true });
+  writeFileSync(
+    join(sceneDir, "Bridge.tscn"),
+    [
+      "[gd_scene load_steps=3 format=3]",
+      "",
+      '[ext_resource type="Script" path="res://addons/agent_play/agent_play_bridge.gd" id="1_bridge"]',
+      '[ext_resource type="Script" path="res://Fixture/FixtureAdapter.gd" id="2_adapter"]',
+      "",
+      '[node name="AgentPlayBridge" type="Node"]',
+      'script = ExtResource("1_bridge")',
+      "",
+      '[node name="Adapter" type="Node" parent="."]',
+      'script = ExtResource("2_adapter")',
+      "",
+    ].join("\n"),
+  );
+  const scene = runCli([
+    "verify-replay",
+    join(runtimeReplayDir, "short-run.json"),
+    "--project",
+    runtimeProject,
+    "--godot",
+    godotPath,
+    "--bridge-scene",
+    "res://AgentPlay/Bridge.tscn",
+    "--repeat",
+    "2",
+    "--strict-audit",
+  ]);
+  assert.equal(scene.status, 0, `${scene.stdout}\n${scene.stderr}`);
+  assert.match(scene.stdout, /ticks=8 repeats=2 mode=fast/);
 });
 
 test("installed addon runtime drives the fixture adapter through MCP", { timeout: 180000 }, async () => {
