@@ -7,8 +7,8 @@ body:
     attributes:
       value: |
         Use this form to report supported/unsupported version combinations or version-specific
-        failures. Check the requirements in [AGENTS.md](../blob/main/AGENTS.md) and the compatibility
-        notes in [README.md](../blob/main/README.md) first.
+        failures. Check the requirements in [docs/development.md](../blob/main/docs/development.md)
+        and the compatibility notes in [README.md](../blob/main/README.md) first.
   - type: input
     id: godot
     attributes:

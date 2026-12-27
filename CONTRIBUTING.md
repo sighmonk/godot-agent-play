@@ -1,8 +1,8 @@
 # Contributing to godot-agent-play
 
 Thanks for helping improve `godot-agent-play`! Bug reports, documentation fixes, tests and focused
-features are all welcome. AI coding agents should also read [AGENTS.md](AGENTS.md); it is the source
-of truth for the stack, invariants and verification commands.
+features are all welcome. AI coding agents should start with [AGENTS.md](AGENTS.md) and the detailed
+stack, invariants and verification reference in [docs/development.md](docs/development.md).
 
 ## Code of conduct
 
