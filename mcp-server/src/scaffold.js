@@ -3,87 +3,48 @@ import { join, resolve } from "node:path";
 
 export const DEFAULT_ADAPTER_NAME = "GameAdapter";
 export const DEFAULT_ADAPTER_DIR = "AgentPlay";
-export const ADAPTER_NAMESPACE = "AgentPlayAdapter";
 
 const IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const CSHARP_KEYWORDS = new Set([
-  "abstract",
+const GDSCRIPT_KEYWORDS = new Set([
+  "and",
   "as",
-  "base",
-  "bool",
+  "assert",
+  "await",
   "break",
-  "byte",
-  "case",
-  "catch",
-  "char",
-  "checked",
+  "breakpoint",
   "class",
+  "class_name",
   "const",
   "continue",
-  "decimal",
-  "default",
-  "delegate",
-  "do",
-  "double",
+  "elif",
   "else",
   "enum",
-  "event",
-  "explicit",
-  "extern",
+  "extends",
   "false",
-  "finally",
-  "fixed",
-  "float",
   "for",
-  "foreach",
-  "goto",
+  "func",
   "if",
-  "implicit",
   "in",
-  "int",
-  "interface",
-  "internal",
   "is",
-  "lock",
-  "long",
+  "match",
   "namespace",
-  "new",
+  "not",
   "null",
-  "object",
-  "operator",
-  "out",
-  "override",
-  "params",
-  "private",
-  "protected",
-  "public",
-  "readonly",
-  "ref",
+  "or",
+  "pass",
+  "preload",
   "return",
-  "sbyte",
-  "sealed",
-  "short",
-  "sizeof",
-  "stackalloc",
+  "self",
+  "signal",
   "static",
-  "string",
-  "struct",
-  "switch",
-  "this",
-  "throw",
+  "super",
+  "trait",
   "true",
-  "try",
-  "typeof",
-  "uint",
-  "ulong",
-  "unchecked",
-  "unsafe",
-  "ushort",
-  "using",
-  "virtual",
+  "var",
   "void",
-  "volatile",
+  "when",
   "while",
+  "yield",
 ]);
 
 export class ScaffoldError extends Error {}
@@ -91,437 +52,315 @@ export class ScaffoldError extends Error {}
 export function validateAdapterName(name) {
   if (typeof name !== "string" || !IDENTIFIER_PATTERN.test(name)) {
     throw new ScaffoldError(
-      `Invalid adapter class name '${name}'. Use a C# identifier such as GameAdapter.`,
+      `Invalid adapter name '${name}'. Use a GDScript identifier such as GameAdapter.`,
     );
   }
-  if (CSHARP_KEYWORDS.has(name)) {
-    throw new ScaffoldError(`Invalid adapter class name '${name}': it is a C# keyword.`);
+  if (GDSCRIPT_KEYWORDS.has(name)) {
+    throw new ScaffoldError(`Invalid adapter name '${name}': it is a GDScript keyword.`);
   }
   return name;
 }
 
 function renderAdapterSource(className) {
-  return String.raw`#nullable enable
+  return `extends Node
 
-using System;
-using System.Buffers;
-using System.Collections.Generic;
-using System.Text;
-using System.Text.Json;
-using AgentPlay.Core;
-using Godot;
+## Game-owned adapter scaffold for godot-agent-play (${className}). It owns every game rule:
+## starting and stopping a seeded run, normalizing actions, applying one action per fixed physics
+## tick, capturing canonical observations with manifest metrics, and resolving policies. The
+## harness, bridge and MCP server stay generic. The script is self-contained (no addon imports) so
+## it works with the default no-addon runtime and with the optional addon runtime.
+##
+## Contract methods: get_manifest, is_run_active, is_run_running, start_run, stop_run,
+## release_inputs, normalize_action, apply_action, observe, create_policy.
 
-namespace ${ADAPTER_NAMESPACE};
+const PLAYER_SPEED_PER_TICK := 0.08
+const ARENA_HALF_EXTENT := 4.0
+const STATE_RUNNING := "Running"
+const STATE_PAUSED := "Paused"
+const DEFAULT_ACTION_JSON := "{\\"moveX\\":0,\\"moveZ\\":0,\\"pause\\":false}"
 
-/// <summary>
-/// Game-owned adapter for godot-agent-play. It owns every game rule: starting and stopping a seeded
-/// run, normalizing actions, applying one action per fixed physics tick, capturing canonical
-/// observations with manifest metrics, and resolving policies. The harness, bridge and MCP server
-/// stay generic.
-/// </summary>
-public partial class ${className} : Node, IAgentPlayAdapter
-{
-    private AgentPlayManifest? _manifest;
-    private ulong _seed;
-    private bool _runActive;
-    private bool _runRunning;
-    private long _simulationTicks;
-    private double _moveX;
-    private double _moveZ;
-    private bool _attack;
+const ACTION_SCHEMA := """{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "moveX": { "type": "number", "minimum": -1, "maximum": 1, "description": "Horizontal movement input." },
+    "moveZ": { "type": "number", "minimum": -1, "maximum": 1, "description": "Depth movement input." },
+    "pause": { "type": "boolean", "description": "Toggle pause on the rising edge." }
+  }
+}"""
 
-    public AgentPlayManifest Manifest => _manifest ??= ${className}Manifest.Build();
+const OBSERVATION_SCHEMA := """{
+  "type": "object",
+  "required": ["schemaVersion", "tick", "seed", "state", "timeSeconds", "player"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "tick": { "type": "integer" },
+    "seed": { "type": "integer" },
+    "state": { "type": "string", "enum": ["Running", "Paused"] },
+    "timeSeconds": { "type": "number" },
+    "player": {
+      "type": "object",
+      "required": ["x", "z"],
+      "properties": { "x": { "type": "number" }, "z": { "type": "number" } }
+    }
+  }
+}"""
 
-    public bool IsRunActive => _runActive;
+var _manifest = null
+var _seed := 0
+var _run_active := false
+var _run_running := false
+var _simulation_ticks := 0
+var _player_x := 0.0
+var _player_z := 0.0
+var _move_x := 0.0
+var _move_z := 0.0
+var _previous_pause := false
 
-    public bool IsRunRunning => _runActive && _runRunning;
+func _ready() -> void:
+    # Pausable keeps the simulation frozen while the harness waits between calls.
+    process_mode = Node.PROCESS_MODE_PAUSABLE
 
-    public override void _Ready()
-    {
-        // Pausable keeps the simulation frozen while the harness waits between calls.
-        ProcessMode = ProcessModeEnum.Pausable;
+func get_manifest() -> Dictionary:
+    if _manifest == null:
+        _manifest = _build_manifest()
+    return _manifest
+
+func is_run_active() -> bool:
+    return _run_active
+
+func is_run_running() -> bool:
+    return _run_active and _run_running
+
+func start_run(run_seed: int) -> void:
+    _seed = run_seed
+    _run_active = true
+    _run_running = true
+    _simulation_ticks = 0
+    _player_x = 0.0
+    _player_z = 0.0
+    release_inputs()
+    # TODO: reset all gameplay state deterministically for seed (entities, RNG, timers, score).
+
+func stop_run() -> void:
+    _run_active = false
+    _run_running = false
+    release_inputs()
+    # TODO: free or reset any nodes created by start_run.
+
+func release_inputs() -> void:
+    _move_x = 0.0
+    _move_z = 0.0
+    _previous_pause = false
+    # TODO: clear edge-triggered inputs; this method must be idempotent.
+
+func normalize_action(action_json: String) -> Dictionary:
+    if action_json.strip_edges() == "":
+        return {"ok": false, "error": "Action must be a JSON object."}
+    var parser := JSON.new()
+    if parser.parse(action_json) != OK:
+        return {"ok": false, "error": "Action is not valid JSON: " + parser.get_error_message()}
+    var root = parser.data
+    if typeof(root) != TYPE_DICTIONARY:
+        return {"ok": false, "error": "Action must be a JSON object."}
+    var move_x := 0.0
+    var move_z := 0.0
+    var pause := false
+    for key in root.keys():
+        var property_name := str(key)
+        match property_name:
+            "moveX":
+                var move_x_result := _read_bounded_number(root[key], "moveX")
+                if not bool(move_x_result["ok"]):
+                    return move_x_result
+                move_x = float(move_x_result["value"])
+            "moveZ":
+                var move_z_result := _read_bounded_number(root[key], "moveZ")
+                if not bool(move_z_result["ok"]):
+                    return move_z_result
+                move_z = float(move_z_result["value"])
+            "pause":
+                var pause_result := _read_boolean(root[key], "pause")
+                if not bool(pause_result["ok"]):
+                    return pause_result
+                pause = bool(pause_result["value"])
+            _:
+                # TODO: validate every action field declared in ACTION_SCHEMA.
+                return {"ok": false, "error": "Unknown action field '%s'." % property_name}
+    var length_squared := (move_x * move_x) + (move_z * move_z)
+    if length_squared > 1.0:
+        var scale := 1.0 / sqrt(length_squared)
+        move_x *= scale
+        move_z *= scale
+    return {"ok": true, "value": _format_action(move_x, move_z, pause)}
+
+func apply_action(normalized_action_json: String) -> void:
+    if not _run_active or normalized_action_json.strip_edges() == "":
+        return
+    var root = JSON.parse_string(normalized_action_json)
+    if typeof(root) != TYPE_DICTIONARY:
+        return
+    _move_x = float(root.get("moveX", 0.0))
+    _move_z = float(root.get("moveZ", 0.0))
+    var pause := bool(root.get("pause", false))
+    if pause and not _previous_pause:
+        _run_running = not _run_running
+    _previous_pause = pause
+    # TODO: map the normalized action onto game inputs. Do not advance simulation state here.
+
+func observe(tick: int) -> Dictionary:
+    var ticks_per_second: int = max(1, Engine.physics_ticks_per_second)
+    var time_seconds := _normalize_number(float(_simulation_ticks) / float(ticks_per_second))
+    var player_x := _normalize_number(_player_x)
+    var player_z := _normalize_number(_player_z)
+    var state := STATE_RUNNING if _run_running else STATE_PAUSED
+    var json_text := (
+        "{\\"schemaVersion\\":1"
+        + ",\\"tick\\":" + str(int(tick))
+        + ",\\"seed\\":" + str(_seed)
+        + ",\\"state\\":\\"" + state + "\\""
+        + ",\\"timeSeconds\\":" + _format_number(time_seconds)
+        + ",\\"player\\":{\\"x\\":" + _format_number(player_x)
+        + ",\\"z\\":" + _format_number(player_z) + "}}"
+    )
+    return {
+        "json": json_text,
+        "numbers": {
+            "tick": float(tick),
+            "time": time_seconds,
+            "playerX": player_x,
+            "playerZ": player_z,
+        },
+        "texts": {"state": state},
     }
 
-    public void StartRun(ulong seed)
-    {
-        _seed = seed;
-        _runActive = true;
-        _runRunning = true;
-        _simulationTicks = 0;
-        ReleaseInputs();
-        // TODO: reset all gameplay state deterministically for seed (entities, RNG, timers, score).
-    }
+func create_policy(policy_name: String, options_json) -> Dictionary:
+    if policy_name.to_lower() == "idle":
+        var validation_error := _validate_idle_options(options_json)
+        if validation_error != "":
+            return {"ok": false, "error": validation_error}
+        return {"ok": true, "value": IdlePolicy.new(DEFAULT_ACTION_JSON)}
+    return {"ok": false, "error": "Unknown policy '%s'. Available policies: idle." % policy_name}
 
-    public void StopRun()
-    {
-        _runActive = false;
-        _runRunning = false;
-        ReleaseInputs();
-        // TODO: free or reset any nodes created by StartRun.
-    }
+func _physics_process(_delta: float) -> void:
+    if not _run_active or not _run_running:
+        return
+    _simulation_ticks += 1
+    var length_squared := (_move_x * _move_x) + (_move_z * _move_z)
+    if length_squared > 0.0:
+        _player_x = clampf(_player_x + (_move_x * PLAYER_SPEED_PER_TICK), -ARENA_HALF_EXTENT, ARENA_HALF_EXTENT)
+        _player_z = clampf(_player_z + (_move_z * PLAYER_SPEED_PER_TICK), -ARENA_HALF_EXTENT, ARENA_HALF_EXTENT)
+    # TODO: advance deterministic gameplay for this fixed physics tick.
 
-    public void ReleaseInputs()
-    {
-        _moveX = 0;
-        _moveZ = 0;
-        _attack = false;
-        // TODO: clear edge-triggered inputs; this method must be idempotent.
-    }
-
-    public string NormalizeAction(string actionJson)
-    {
-        if (string.IsNullOrWhiteSpace(actionJson))
-        {
-            throw new FormatException("Action must be a JSON object.");
-        }
-
-        JsonDocument document;
-        try
-        {
-            document = JsonDocument.Parse(actionJson);
-        }
-        catch (JsonException exception)
-        {
-            throw new FormatException("Action is not valid JSON: " + exception.Message, exception);
-        }
-
-        using (document)
-        {
-            JsonElement root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
+static func _build_manifest() -> Dictionary:
+    return {
+        "protocolVersion": 1,
+        "name": "my_game",  # TODO: rename to your game id.
+        "description": "GDScript ${className} adapter scaffold generated by godot-agent-play init-adapter.",
+        "observationSchemaVersion": 1,
+        "defaultPolicy": "idle",
+        "actionSchema": JSON.parse_string(ACTION_SCHEMA),
+        "observationSchema": JSON.parse_string(OBSERVATION_SCHEMA),
+        "metrics": [
+            {"name": "state", "kind": "text", "description": "Run state: Running or Paused."},
+            {"name": "tick", "kind": "number", "description": "Harness tick of the observation."},
+            {"name": "time", "kind": "number", "description": "Simulated seconds elapsed while running."},
+            {"name": "playerX", "kind": "number", "description": "Player position on X."},
+            {"name": "playerZ", "kind": "number", "description": "Player position on Z."},
+        ],
+        "policies": [
+            {"name": "idle", "description": "Stand still and never pause."},
+        ],
+        "scenarios": [
             {
-                throw new FormatException("Action must be a JSON object.");
-            }
-
-            double moveX = 0;
-            double moveZ = 0;
-            bool attack = false;
-            bool sawMoveX = false;
-            bool sawMoveZ = false;
-            bool sawAttack = false;
-            foreach (JsonProperty property in root.EnumerateObject())
-            {
-                switch (property.Name)
-                {
-                    case "moveX":
-                        if (sawMoveX)
-                        {
-                            throw new FormatException("Duplicate action field 'moveX'.");
-                        }
-
-                        sawMoveX = true;
-                        moveX = ReadBoundedNumber(property.Value, "moveX");
-                        break;
-                    case "moveZ":
-                        if (sawMoveZ)
-                        {
-                            throw new FormatException("Duplicate action field 'moveZ'.");
-                        }
-
-                        sawMoveZ = true;
-                        moveZ = ReadBoundedNumber(property.Value, "moveZ");
-                        break;
-                    case "attack":
-                        if (sawAttack)
-                        {
-                            throw new FormatException("Duplicate action field 'attack'.");
-                        }
-
-                        sawAttack = true;
-                        attack = ReadBoolean(property.Value, "attack");
-                        break;
-                    default:
-                        throw new FormatException($"Unknown action field '{property.Name}'.");
-                }
-            }
-
-            double lengthSquared = (moveX * moveX) + (moveZ * moveZ);
-            if (lengthSquared > 1.0)
-            {
-                double scale = 1.0 / Math.Sqrt(lengthSquared);
-                moveX *= scale;
-                moveZ *= scale;
-            }
-
-            return ${className}ActionJson.Format(moveX, moveZ, attack);
-        }
-    }
-
-    public void ApplyAction(string normalizedActionJson)
-    {
-        if (!_runActive || string.IsNullOrWhiteSpace(normalizedActionJson))
-        {
-            return;
-        }
-
-        using JsonDocument document = JsonDocument.Parse(normalizedActionJson);
-        JsonElement root = document.RootElement;
-        _moveX = root.GetProperty("moveX").GetDouble();
-        _moveZ = root.GetProperty("moveZ").GetDouble();
-        _attack = root.GetProperty("attack").GetBoolean();
-        // TODO: map the normalized action to your game input. Do not advance gameplay state here;
-        // the fixed physics tick applies it.
-    }
-
-    public AgentPlayObservation Observe(long tick)
-    {
-        int physicsTicksPerSecond = Math.Max(1, Engine.PhysicsTicksPerSecond);
-        double timeSeconds = ${className}ActionJson.NormalizeNumber(
-            _simulationTicks / (double)physicsTicksPerSecond);
-        string state = _runRunning ? ${className}Manifest.StateRunning : ${className}Manifest.StatePaused;
-
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            writer.WriteStartObject();
-            writer.WriteNumber("schemaVersion", ${className}Manifest.ObservationSchemaVersion);
-            writer.WriteNumber("tick", tick);
-            writer.WriteNumber("seed", _seed);
-            writer.WriteString("state", state);
-            writer.WriteNumber("timeSeconds", timeSeconds);
-            // TODO: write game-specific observation fields in a fixed key order.
-            writer.WriteEndObject();
-        }
-
-        string json = Encoding.UTF8.GetString(buffer.WrittenSpan);
-        var numbers = new Dictionary<string, double>(StringComparer.Ordinal)
-        {
-            ["tick"] = tick,
-            ["time"] = timeSeconds,
-            // TODO: add every numeric metric declared in ${className}Manifest.
-        };
-        var texts = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["state"] = state,
-            // TODO: add every text metric declared in ${className}Manifest.
-        };
-        return new AgentPlayObservation(json, numbers, texts);
-    }
-
-    public IAgentPlayPolicy CreatePolicy(string name, string? optionsJson)
-    {
-        if (string.Equals(name, "idle", StringComparison.OrdinalIgnoreCase))
-        {
-            ValidateIdleOptions(optionsJson);
-            return new IdlePolicy();
-        }
-
-        // TODO: add policies declared in ${className}Manifest and validate their options JSON.
-        throw new ArgumentException($"Unknown policy '{name}'. Available policies: idle.");
-    }
-
-    public override void _PhysicsProcess(double delta)
-    {
-        if (!_runActive || !_runRunning)
-        {
-            return;
-        }
-
-        _simulationTicks++;
-        ApplyGameplayStep();
-    }
-
-    private void ApplyGameplayStep()
-    {
-        // TODO: advance gameplay deterministically from _moveX, _moveZ and _attack.
-        // Do not use wall-clock time, unseeded randomness or frame delta for gameplay rules.
-        _ = _moveX + _moveZ;
-        if (_attack)
-        {
-            // TODO: resolve attack input for this fixed tick.
-        }
-    }
-
-    private static double ReadBoundedNumber(JsonElement value, string name)
-    {
-        if (value.ValueKind != JsonValueKind.Number
-            || !value.TryGetDouble(out double number)
-            || !double.IsFinite(number))
-        {
-            throw new FormatException($"Action field '{name}' must be a finite number.");
-        }
-
-        if (number < -1.0 || number > 1.0)
-        {
-            throw new FormatException($"Action field '{name}' must be between -1 and 1.");
-        }
-
-        return number;
-    }
-
-    private static bool ReadBoolean(JsonElement value, string name)
-    {
-        if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-        {
-            throw new FormatException($"Action field '{name}' must be a boolean.");
-        }
-
-        return value.GetBoolean();
-    }
-
-    private static void ValidateIdleOptions(string? optionsJson)
-    {
-        if (string.IsNullOrWhiteSpace(optionsJson))
-        {
-            return;
-        }
-
-        JsonDocument document;
-        try
-        {
-            document = JsonDocument.Parse(optionsJson);
-        }
-        catch (JsonException exception)
-        {
-            throw new FormatException("Policy options are not valid JSON: " + exception.Message, exception);
-        }
-
-        using (document)
-        {
-            JsonElement root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-            {
-                throw new FormatException("Policy options must be a JSON object.");
-            }
-
-            foreach (JsonProperty property in root.EnumerateObject())
-            {
-                throw new FormatException($"Unknown idle option '{property.Name}'.");
-            }
-        }
-    }
-
-    private sealed class IdlePolicy : IAgentPlayPolicy
-    {
-        public string Decide(AgentPlayObservation observation)
-        {
-            return ${className}ActionJson.DefaultActionJson;
-        }
-    }
-}
-`;
-}
-
-function renderManifestSource(className) {
-  return String.raw`#nullable enable
-
-using System.Collections.Generic;
-using AgentPlay.Core;
-
-namespace ${ADAPTER_NAMESPACE};
-
-/// <summary>
-/// Capability description for ${className}. Keep metrics, policies and scenarios in sync with
-/// ${className}.Observe and ${className}.CreatePolicy; the bridge and condition parser validate it at startup.
-/// </summary>
-internal static class ${className}Manifest
-{
-    public const int ObservationSchemaVersion = 1;
-    public const string StateRunning = "Running";
-    public const string StatePaused = "Paused";
-
-    private const string ActionSchema = """
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "moveX": { "type": "number", "minimum": -1, "maximum": 1, "description": "Horizontal movement input; combined with moveZ the length is at most 1." },
-            "moveZ": { "type": "number", "minimum": -1, "maximum": 1, "description": "Depth movement input; combined with moveX the length is at most 1." },
-            "attack": { "type": "boolean", "description": "Hold to attack." }
-          }
-        }
-        """;
-
-    private const string ObservationSchema = """
-        {
-          "type": "object",
-          "required": ["schemaVersion", "tick", "seed", "state", "timeSeconds"],
-          "properties": {
-            "schemaVersion": { "type": "integer", "const": 1 },
-            "tick": { "type": "integer" },
-            "seed": { "type": "integer" },
-            "state": { "type": "string", "enum": ["Running", "Paused"] },
-            "timeSeconds": { "type": "number" }
-          }
-        }
-        """;
-
-    public static AgentPlayManifest Build()
-    {
-        return new AgentPlayManifest(
-            "game",
-            "TODO: describe your game and what the agent can do.",
-            ActionSchema,
-            new List<AgentPlayMetricDescriptor>
-            {
-                new("state", AgentPlayMetricKind.Text, "Run state: Running or Paused."),
-                new("tick", AgentPlayMetricKind.Number, "Harness tick of the observation."),
-                new("time", AgentPlayMetricKind.Number, "Simulated seconds elapsed while running."),
-                // TODO: add game-specific metrics and emit them from ${className}.Observe.
+                "id": "idle-2s",
+                "description": "Stand still for two simulated seconds.",
+                "seed": 1,
+                "policy": "idle",
+                "condition": "time >= 2 or state != \\"Running\\"",
+                "timeoutMs": 5000,
             },
-            new List<AgentPlayPolicyDescriptor>
-            {
-                new("idle", "Stand still and never attack."),
-                // TODO: add policies and optional JSON options schemas.
-            },
-            new List<AgentPlayScenario>
-            {
-                new(
-                    "idle-2s",
-                    "Stand still for two simulated seconds.",
-                    1,
-                    "idle",
-                    "time >= 2 or state != \"Running\"",
-                    5000),
-                // TODO: add deterministic scenarios with stable seeds and conditions over your metrics.
-            },
-            defaultPolicy: "idle",
-            observationSchemaJson: ObservationSchema,
-            observationSchemaVersion: ObservationSchemaVersion);
-    }
-}
-`;
-}
-
-function renderActionJsonSource(className) {
-  return String.raw`#nullable enable
-
-using System;
-using System.Buffers;
-using System.Text;
-using System.Text.Json;
-
-namespace ${ADAPTER_NAMESPACE};
-
-/// <summary>
-/// Canonical action JSON helpers for ${className}. Fixed key order and rounded numbers keep replays
-/// byte-identical across platforms.
-/// </summary>
-internal static class ${className}ActionJson
-{
-    public const string DefaultActionJson = "{\"moveX\":0,\"moveZ\":0,\"attack\":false}";
-
-    public static string Format(double moveX, double moveZ, bool attack)
-    {
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            writer.WriteStartObject();
-            writer.WriteNumber("moveX", NormalizeNumber(moveX));
-            writer.WriteNumber("moveZ", NormalizeNumber(moveZ));
-            writer.WriteBoolean("attack", attack);
-            writer.WriteEndObject();
-        }
-
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        ],
     }
 
-    public static double NormalizeNumber(double value)
-    {
-        double rounded = Math.Round(value, 6);
-        return rounded == 0.0 ? 0.0 : rounded;
-    }
-}
+static func _validate_idle_options(options_json) -> String:
+    if options_json == null or str(options_json).strip_edges() == "":
+        return ""
+    var parser := JSON.new()
+    if parser.parse(str(options_json)) != OK:
+        return "Policy options are not valid JSON: " + parser.get_error_message()
+    var root = parser.data
+    if typeof(root) != TYPE_DICTIONARY:
+        return "Policy options must be a JSON object."
+    for key in root.keys():
+        return "Unknown idle option '%s'." % str(key)
+    return ""
+
+static func _read_bounded_number(value, field_name: String) -> Dictionary:
+    if typeof(value) != TYPE_FLOAT and typeof(value) != TYPE_INT:
+        return {"ok": false, "error": "Action field '%s' must be a finite number." % field_name}
+    var number := float(value)
+    if not is_finite(number):
+        return {"ok": false, "error": "Action field '%s' must be a finite number." % field_name}
+    if number < -1.0 or number > 1.0:
+        return {"ok": false, "error": "Action field '%s' must be between -1 and 1." % field_name}
+    return {"ok": true, "value": number}
+
+static func _read_boolean(value, field_name: String) -> Dictionary:
+    if typeof(value) != TYPE_BOOL:
+        return {"ok": false, "error": "Action field '%s' must be a boolean." % field_name}
+    return {"ok": true, "value": bool(value)}
+
+static func _format_action(move_x: float, move_z: float, pause: bool) -> String:
+    return (
+        "{\\"moveX\\":" + _format_number(_normalize_number(move_x))
+        + ",\\"moveZ\\":" + _format_number(_normalize_number(move_z))
+        + ",\\"pause\\":" + ("true" if pause else "false")
+        + "}"
+    )
+
+static func _normalize_number(value: float) -> float:
+    var rounded := _round_half_even(value * 1000000.0) / 1000000.0
+    return 0.0 if rounded == 0.0 else rounded
+
+static func _round_half_even(value: float) -> float:
+    var lower: float = floor(value)
+    var difference := value - lower
+    if difference > 0.5:
+        return lower + 1.0
+    if difference < 0.5:
+        return lower
+    return lower if fmod(lower, 2.0) == 0.0 else lower + 1.0
+
+static func _format_number(value: float) -> String:
+    if not is_finite(value):
+        return "0"
+    if value == 0.0:
+        return "0"
+    if value == floorf(value) and absf(value) <= 9007199254740992.0:
+        return str(int(value))
+    if absf(value) < 1000000000.0:
+        var scaled := int(_round_half_even(value * 1000000.0))
+        if scaled == 0:
+            return "0"
+        var negative := scaled < 0
+        var magnitude := -scaled if negative else scaled
+        var whole := magnitude / 1000000
+        var fraction := magnitude % 1000000
+        var sign_text := "-" if negative else ""
+        if fraction == 0:
+            return sign_text + str(whole)
+        return sign_text + str(whole) + "." + str(fraction).pad_zeros(6).rstrip("0")
+    return String.num(value, 14)
+
+class IdlePolicy extends RefCounted:
+    var _action_json: String
+
+    func _init(action_json: String) -> void:
+        _action_json = action_json
+
+    func decide(_observation) -> String:
+        return _action_json
 `;
 }
 
@@ -529,100 +368,90 @@ function renderReadme(className) {
   const fence = "```";
   return `# ${className} scaffold
 
-Generated by \`godot-agent-play init-adapter\`. The generated adapter implements
-\`IAgentPlayAdapter\` and owns all game rules; the harness, bridge, condition parser and MCP server
-stay generic.
+Generated by \`godot-agent-play init-adapter\`. The generated adapter is a self-contained GDScript
+script that owns all game rules; the harness, bridge, condition parser and MCP server stay generic.
 
 | File | Purpose |
 | --- | --- |
-| \`${className}.cs\` | \`Node\` adapter: lifecycle, action normalization, observation builder, policy factory and TODO gameplay hooks |
-| \`${className}Manifest.cs\` | Manifest: action/observation schemas, condition metrics, policies and deterministic scenarios |
-| \`${className}ActionJson.cs\` | Canonical action JSON formatter (fixed key order, rounded numbers) |
+| \`${className}.gd\` | \`Node\` adapter: lifecycle, action normalization, observation builder, policy factory and TODO gameplay hooks |
 | \`README.md\` | This setup checklist |
 
-## 1. Build
+The manifest (name, schemas, metrics, policies and scenarios) lives in \`_build_manifest()\` inside
+the adapter script.
+
+## 1. Run it (default: no addon runtime)
+
+The default mode launches the bundled GDScript runtime from the \`godot-agent-play\` package with
+\`--script\`, so nothing has to be copied into the project and \`git\` never tracks addon files:
 
 ${fence}powershell
-dotnet build
+godot-agent-play --project "C:\\path\\to\\project" --adapter res://AgentPlay/${className}.gd
 ${fence}
 
-Requires Godot 4.8 .NET or 4.7 .NET and the matching .NET SDK (see the repository compatibility
-table); GDScript-only projects are not supported yet
-([#27](https://github.com/sighmonk/godot-agent-play/issues/27)). Make sure the addon is installed
-at \`res://addons/agent_play/\`; if not, run \`godot-agent-play install-addon <project>\` from a
-\`godot-agent-play\` checkout.
+This works with standard Godot 4.2 or newer (also 4.3+ on Windows for the stdio bridge; Godot 4.2
+on Windows cannot read piped stdin). No editor scene is required.
 
-## 2. Author the bridge scene in the Godot editor
+## 2. Optional: addon runtime or editor-authored bridge scene
 
-The bridge scene is editor-owned; do not create or edit \`.tscn\` files by hand. Use these exact
-steps in the Godot editor:
+If you prefer the runtime inside the project, install the addon and pin it with \`--runtime\`:
 
-1. Open the project in Godot 4.8 .NET (or 4.7 .NET).
-2. Create a new scene (**Scene -> New Scene**), choose **Other Node -> Node** as the root and rename
-   it \`Bridge\`.
-3. With \`Bridge\` selected, click **Attach Script** (the paperclip icon), choose **Load**, and
-   select \`res://addons/agent_play/Godot/AgentPlayBridge.cs\`.
-4. Add a child node (**Add Child Node -> Node**), rename it \`Adapter\`.
-5. With \`Adapter\` selected, click **Attach Script**, choose **Load**, and select
-   \`res://AgentPlay/${className}.cs\`.
-6. Save the scene as \`res://AgentPlay/Bridge.tscn\` (**Ctrl+S** / **Cmd+S**).
-7. Optional headless runner: create another scene with a \`Node\` root named \`Runner\`, attach
-   \`res://addons/agent_play/Godot/AgentPlayRunner.cs\`, add a child \`Node\` named \`Adapter\` with
-   \`res://AgentPlay/${className}.cs\` attached, and save it as \`res://AgentPlay/Runner.tscn\`.
+${fence}powershell
+godot-agent-play install-addon .
+godot-agent-play --project . --adapter res://AgentPlay/${className}.gd \\
+  --runtime res://addons/agent_play/agent_play_bridge_main.gd
+${fence}
 
-The reference layout in the \`godot-agent-play\` repository is \`Fixture/FixtureBridge.tscn\`.
+Or author a bridge scene in the Godot editor (scene files belong to the editor; do not create or
+edit \`.tscn\` by hand):
+
+1. Open the project in Godot 4.2+ (standard or .NET).
+2. Create a new scene (**Scene -> New Scene**), choose **Other Node -> Node** as the root, rename
+   it \`Bridge\` and attach \`res://addons/agent_play/agent_play_bridge.gd\`.
+3. Add a child node (**Add Child Node -> Node**), rename it \`Adapter\` and attach
+   \`res://AgentPlay/${className}.gd\`.
+4. Save the scene as \`res://AgentPlay/Bridge.tscn\`.
+5. Start the server with \`--bridge-scene res://AgentPlay/Bridge.tscn\` instead of \`--adapter\`.
 
 ## 3. Verify the handshake and a replay
 
-Start the MCP server from a \`godot-agent-play\` checkout (Node 22+):
+Start the MCP server (Node 22+) and generate a client config with
+\`godot-agent-play config --client <name> --project . --adapter res://AgentPlay/${className}.gd\`
+(see \`docs/clients.md\` in the repository). Call \`list_scenarios\`, \`reset\` (seed \`1\`),
+\`run_until\` with the \`idle-2s\` scenario, \`save_replay\` and \`load_replay\`. Require
+\`matches: true\` and \`firstDifference: null\`.
+
+You can also run the scenario headlessly without an MCP client:
 
 ${fence}powershell
-node <path-to-godot-agent-play>/mcp-server/bin/godot-agent-play.js \`
-  --project <project-dir> \`
-  --bridge-scene res://AgentPlay/Bridge.tscn
+godot --headless --path . --script <godot-agent-play>/addons/agent_play/agent_play_runner_main.gd -- --adapter=res://AgentPlay/${className}.gd --scenario=idle-2s
 ${fence}
 
-The bridge must print \`@agent-play {"ready":true,"protocolVersion":1}\` when the server starts.
-Generate a client config with \`godot-agent-play config --client <name> ...\` (see
-\`docs/clients.md\` in the repository), then call \`list_scenarios\`, \`reset\` (seed \`1\`),
-\`run_until\` with the \`idle-2s\` scenario, \`save_replay\` and \`load_replay\`. Require \`matches: true\`
-and \`firstDifference: null\`.
-
-If you created the optional runner scene, you can also run the scenario without an MCP client:
-
-${fence}powershell
-godot --headless --path . --fixed-fps 60 res://AgentPlay/Runner.tscn -- --scenario=idle-2s
-${fence}
-
-It must print \`DONE ... reached=true\` and exit 0.
+It must print \`OBS ...\` lines, then \`DONE seed=1 ticks=... policy=idle reached=true\` (for example
+120 ticks at the default 60 physics ticks per second) and exit 0.
+With the addon installed, replace the \`--script\` path with
+\`res://addons/agent_play/agent_play_runner_main.gd\`.
 
 ## 4. Replace the TODOs
 
-- \`${className}.cs\`: reset gameplay state in \`StartRun\`, map inputs in \`ApplyAction\`, advance
-  deterministic gameplay in \`_PhysicsProcess\`/\`ApplyGameplayStep\`, write observation fields and
-  metric dictionaries in \`Observe\`, and add policies in \`CreatePolicy\`.
-- \`${className}Manifest.cs\`: update the manifest name/description, action schema, observation
-  schema, metrics, policies and scenarios to match the adapter. Every metric declared here must be
-  emitted from \`Observe\`, and every scenario condition is validated at bridge startup.
-- Keep JSON canonical (fixed key order, invariant culture, rounded numbers) and never use wall-clock
-  time, unseeded randomness or frame delta for gameplay rules.
-- Do not advance simulation state in \`ApplyAction\`; gameplay advances during the fixed physics tick
-  after the harness applies the action.
+- \`${className}.gd\`: reset gameplay state in \`start_run\`, map inputs in \`apply_action\`, advance
+  deterministic gameplay in \`_physics_process\`, write observation fields and metric dictionaries
+  in \`observe\`, and add policies in \`create_policy\` (each policy object implements
+  \`decide(observation) -> String\` returning action JSON).
+- \`_build_manifest()\`: update the name/description, \`ACTION_SCHEMA\`, \`OBSERVATION_SCHEMA\`,
+  metrics, policies and scenarios to match the adapter. Every metric declared there must be emitted
+  from \`observe\`, and every scenario condition is validated when the bridge starts.
+- Keep JSON canonical (fixed key order, rounded numbers) and never use wall-clock time, unseeded
+  randomness or frame delta for gameplay rules.
+- Do not advance simulation state in \`apply_action\`; gameplay advances during the fixed physics
+  tick after the harness applies the action.
+- Godot's JSON parser collapses duplicate object keys, so the adapter cannot detect duplicate action
+  fields; keep the action schema and normalization consistent.
 
 ## 5. Keep the tooling out of exports
 
-- Exclude \`addons/agent_play/*\`, \`AgentPlay/*\` and the bridge/runner scenes in the Godot export
-  preset.
-- Add an export-only compile exclusion to your \`.csproj\`:
-
-  ${fence}xml
-  <ItemGroup>
-    <Compile Remove="addons/agent_play/**/*.cs;AgentPlay/**/*.cs"
-             Condition="'$(Configuration)' == 'ExportDebug' or '$(Configuration)' == 'ExportRelease'" />
-  </ItemGroup>
-  ${fence}
-
-- Keep \`.agent-play/\` in \`.gitignore\` and never load the bridge or adapter in shipped scenes.
+- Exclude \`AgentPlay/*\`, \`addons/agent_play/*\` and any bridge scene in the Godot export preset.
+- Keep \`.agent-play/\` (replays and local state) out of version control and never load the bridge
+  or adapter from shipped scenes.
 `;
 }
 
@@ -639,9 +468,7 @@ export function initAdapter(options) {
   }
 
   const files = [
-    { name: `${className}.cs`, content: renderAdapterSource(className) },
-    { name: `${className}Manifest.cs`, content: renderManifestSource(className) },
-    { name: `${className}ActionJson.cs`, content: renderActionJsonSource(className) },
+    { name: `${className}.gd`, content: renderAdapterSource(className) },
     { name: "README.md", content: renderReadme(className) },
   ];
   const conflicts = files
@@ -666,9 +493,7 @@ export function initAdapter(options) {
     projectDir,
     targetDir,
     className,
-    namespace: ADAPTER_NAMESPACE,
-    bridgeScene: `res://${DEFAULT_ADAPTER_DIR}/Bridge.tscn`,
-    adapterScriptPath: `res://${DEFAULT_ADAPTER_DIR}/${className}.cs`,
+    adapterPath: `res://${DEFAULT_ADAPTER_DIR}/${className}.gd`,
     readmePath: join(targetDir, "README.md"),
     files: written,
   };
@@ -682,18 +507,15 @@ export function formatScaffoldInstructions(result) {
     ...result.files.map((file) => `  - ${file}`),
     "",
     "Next steps:",
-    "1. Build the project: dotnet build",
-    "2. Author the bridge scene in the Godot editor (do not edit .tscn by hand):",
-    "   - New Scene -> root Node named Bridge -> attach res://addons/agent_play/Godot/AgentPlayBridge.cs",
-    `   - Add child Node named Adapter -> attach ${result.adapterScriptPath}`,
-    `   - Save as ${result.bridgeScene}`,
-    `   See ${result.readmePath} for the exact steps and the optional runner scene.`,
-    "3. Verify the handshake and run the idle-2s scenario:",
-    `   godot-agent-play --project "${result.projectDir}" --bridge-scene ${result.bridgeScene}`,
-    "   (or node <godot-agent-play>/mcp-server/bin/godot-agent-play.js with the same arguments)",
-    "4. Replace the TODO markers, then save and verify a replay (load_replay must report matches=true).",
-    "5. Keep addons/agent_play/*, AgentPlay/* and bridge/runner scenes out of export presets and",
-    "   export builds.",
+    "1. Run the MCP server with the default no-addon runtime (nothing else to install):",
+    `   godot-agent-play --project "${result.projectDir}" --adapter ${result.adapterPath}`,
+    "2. Optional addon runtime: `godot-agent-play install-addon <project>` then add",
+    "   `--runtime res://addons/agent_play/agent_play_bridge_main.gd`.",
+    `3. Optional editor-authored scene: root Node with res://addons/agent_play/agent_play_bridge.gd,`,
+    `   child Node with ${result.adapterPath}, saved as res://AgentPlay/Bridge.tscn, then use --bridge-scene.`,
+    `   See ${result.readmePath} for the exact steps and the headless runner command.`,
+    "4. Replace the TODO markers, then verify a replay (load_replay must report matches=true).",
+    "5. Keep AgentPlay/*, addons/agent_play/* and bridge scenes out of export presets and builds.",
     "",
   ].join("\n");
 }

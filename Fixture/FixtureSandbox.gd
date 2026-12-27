@@ -1,0 +1,395 @@
+extends SceneTree
+
+## Headless self-check for the reference adapter and the generic harness/bridge layer: seeded
+## determinism, canonical normalization, pause handling, policy/scenario execution, condition
+## parsing, manifest validation and replay build/verify round-trips.
+## Run:
+##   godot --headless --path . --script res://Fixture/FixtureSandbox.gd
+## Prints "[FixtureSandbox] PASS ..." and exits 0 on success, or "[FixtureSandbox] FAIL ..." and
+## exits 1.
+
+const ADDON_DIR := "res://addons/agent_play"
+
+var _failures: Array[String] = []
+var _json = null
+var _condition_script = null
+var _manifest_script = null
+var _replay_format = null
+var _harness_script = null
+var _adapter_script = null
+
+func _initialize() -> void:
+	_json = load(ADDON_DIR + "/agent_play_json.gd")
+	_condition_script = load(ADDON_DIR + "/agent_play_condition.gd")
+	_manifest_script = load(ADDON_DIR + "/agent_play_manifest.gd")
+	_replay_format = load(ADDON_DIR + "/agent_play_replay_format.gd").new()
+	_harness_script = load(ADDON_DIR + "/agent_play_harness.gd")
+	_adapter_script = load("res://Fixture/FixtureAdapter.gd")
+	if _json == null or _condition_script == null or _manifest_script == null \
+			or _replay_format == null or _harness_script == null or _adapter_script == null:
+		_failures.append("failed to load one or more scripts")
+	_run()
+
+func _run() -> void:
+	await process_frame
+	await _run_checks()
+	if _failures.is_empty():
+		print("[FixtureSandbox] PASS adapter harness policies conditions replay repeated10")
+		quit(0)
+	else:
+		for failure in _failures:
+			print("[FixtureSandbox] FAIL " + failure)
+		quit(1)
+
+func _run_checks() -> void:
+	var adapter = _create_adapter()
+	var harness = _harness_script.new()
+	harness.name = "AgentPlayHarness"
+	harness.record_trace = true
+	root.add_child(harness)
+	harness.configure(adapter)
+	var manifest = _manifest_script.new()
+	var manifest_error: String = manifest.from_dictionary(adapter.get_manifest())
+	check(manifest_error == "", "fixture manifest valid: " + manifest_error)
+	check(manifest.name == "fixture", "manifest name")
+	check(manifest.scenarios.size() == 2, "manifest scenarios")
+
+	var idle: String = adapter.format_action(0, 0, false, false)
+	var move_up: String = adapter.format_action(0, 1, false, false)
+
+	var first_start_error: String = harness.start(24301)
+	check(first_start_error == "", "start first run: " + first_start_error)
+	var initial = harness.observe()
+	check(harness.tick == 0, "tick 0 at start")
+	check(initial["numbers"]["time"] == 0.0, "time 0 at start")
+	check(initial["texts"]["state"] == "Running", "state running at start")
+	var initial_json: String = str(initial["json"])
+	check(initial_json.contains("\"tick\":0"), "observation tick 0 json")
+	await harness.step_actions(_repeat(idle, 5))
+	var after_idle = harness.observe()
+	check(harness.tick == 5, "idle 5 ticks")
+	check(after_idle["texts"]["state"] == "Running", "still running")
+	check(str(after_idle["json"]) != initial_json, "observation advances")
+	check(float(after_idle["numbers"]["time"]) > 0.0, "time advances")
+	harness.stop()
+	check(not harness.is_running(), "stopped")
+
+	check(harness.start(24301) == "", "start movement run")
+	await harness.step_actions(_repeat(move_up, 10))
+	var moved = harness.observe()
+	var moved_z := _read_player_z(str(moved["json"]))
+	check(moved_z > 0.79 and moved_z < 0.81, "movement z " + str(moved_z))
+	harness.stop()
+
+	var normalized_diagonal: Dictionary = adapter.normalize_action("{\"moveX\":1,\"moveZ\":1}")
+	check(bool(normalized_diagonal["ok"]), "normalize diagonal ok")
+	check(
+		str(normalized_diagonal.get("value", "")) == "{\"moveX\":0.707107,\"moveZ\":0.707107,\"attack\":false,\"pause\":false}",
+		"normalize diagonal: " + str(normalized_diagonal.get("value", normalized_diagonal))
+	)
+	var rejected_unknown: Dictionary = adapter.normalize_action("{\"bogus\":1}")
+	check(not bool(rejected_unknown["ok"]), "reject unknown action field")
+	var rejected_range: Dictionary = adapter.normalize_action("{\"moveX\":2}")
+	check(not bool(rejected_range["ok"]), "reject out-of-range movement")
+	var rejected_type: Dictionary = adapter.normalize_action("{\"attack\":1}")
+	check(not bool(rejected_type["ok"]), "reject non-boolean attack")
+	var rejected_json: Dictionary = adapter.normalize_action("{not json")
+	check(not bool(rejected_json["ok"]), "reject invalid action json")
+
+	check(harness.start(24301) == "", "start pause run")
+	var before_pause = harness.observe()
+	await harness.step_actions([adapter.format_action(0, 0, false, true)])
+	var paused = harness.observe()
+	check(paused["texts"]["state"] == "Paused", "pause state")
+	check(paused["numbers"]["time"] == before_pause["numbers"]["time"], "time frozen while paused")
+	check(harness.tick == 1, "pause consumes a harness tick")
+	await harness.step_actions([adapter.format_action(0, 0, false, true)])
+	var resumed = harness.observe()
+	check(resumed["texts"]["state"] == "Running", "resume state")
+	check(
+		abs(float(resumed["numbers"]["time"]) - (1.0 / float(max(1, Engine.physics_ticks_per_second)))) < 0.000001,
+		"time advances after resume: " + str(resumed["numbers"]["time"])
+	)
+	harness.stop()
+
+	await _verify_determinism(harness, adapter)
+	await _verify_replay_round_trip(harness, adapter)
+	await _verify_repeated_runs(harness, adapter)
+	await _verify_scenario(harness, adapter, manifest, "idle-2s")
+	await _verify_scenario(harness, adapter, manifest, "first-kill")
+	_verify_conditions(manifest)
+	_verify_core_rules(manifest)
+
+	harness.start(1)
+	var seed_one = harness.observe()
+	harness.stop()
+	harness.start(24301)
+	var seed_other = harness.observe()
+	harness.stop()
+	var seed_one_json: String = str(seed_one["json"])
+	var seed_other_json: String = str(seed_other["json"])
+	check(
+		seed_one["texts"]["state"] != ""
+		and seed_one_json.contains("\"seed\":1")
+		and seed_other_json.contains("\"seed\":24301"),
+		"seed recorded in observation"
+	)
+	check(
+		seed_one_json.substr(seed_one_json.find("\"enemy\"")) != seed_other_json.substr(seed_other_json.find("\"enemy\"")),
+		"seed changes enemy position"
+	)
+
+func _verify_determinism(harness, adapter) -> void:
+	var actions := [
+		adapter.format_action(0, 1, false, false),
+		adapter.format_action(0, 1, false, false),
+		adapter.format_action(0.5, 0.5, true, false),
+		adapter.format_action(0, 0, true, false),
+		adapter.format_action(-1, 0, true, false),
+		adapter.format_action(0, -1, false, false),
+	]
+	var normalized := PackedStringArray()
+	for action in actions:
+		normalized.append(str(adapter.normalize_action(action)["value"]))
+	check(harness.start(77) == "", "start determinism batch run")
+	await harness.step_actions(normalized)
+	var batch_trace: PackedStringArray = harness.trace.duplicate()
+	var batch_final: String = str(harness.observe()["json"])
+	harness.stop()
+	check(harness.start(77) == "", "start determinism single run")
+	var single_trace := PackedStringArray()
+	for i in range(normalized.size()):
+		await harness.step_actions([normalized[i]])
+		single_trace.append(harness.trace[harness.trace.size() - 1])
+	var single_final: String = str(harness.observe()["json"])
+	harness.stop()
+	single_trace.insert(0, batch_trace[0])
+	check(batch_final == single_final, "batch vs single final observation")
+	check(batch_trace.size() == normalized.size() + 1, "trace count includes tick 0")
+	check(_trace_matches(batch_trace, single_trace), "batch vs single trace")
+	check(batch_trace[batch_trace.size() - 1] == batch_final, "batch trace matches final")
+
+func _verify_replay_round_trip(harness, adapter) -> void:
+	var inputs := PackedStringArray()
+	check(harness.start(24301) == "", "start replay run")
+	for i in range(80):
+		var action: String = adapter.format_action(0, 1, true, false) if i < 45 else adapter.format_action(0, 0, true, false)
+		var normalized: String = str(adapter.normalize_action(action)["value"])
+		await harness.step_actions([normalized])
+		inputs.append(normalized)
+		if float(harness.observe()["numbers"]["kills"]) >= 1.0:
+			break
+	var observations: PackedStringArray = harness.trace.duplicate()
+	var replay_result: Dictionary = _replay_format.build(harness.seed_value, inputs, observations)
+	check(bool(replay_result["ok"]), "replay build: " + str(replay_result.get("error", "")))
+	var replay_text: String = str(replay_result.get("replay", ""))
+	var parsed: Dictionary = _replay_format.parse(replay_text)
+	check(bool(parsed["ok"]), "replay parse: " + str(parsed.get("error", "")))
+	check(int(parsed.get("seed", -1)) == 24301, "replay seed")
+	check(int(parsed.get("inputs", PackedStringArray()).size() if parsed.has("inputs") else -1) == inputs.size(), "replay tick count")
+	check(parsed["observations"].size() == inputs.size() + 1, "replay observations count")
+	harness.stop()
+	check(harness.start(int(parsed["seed"])) == "", "start replay verification run")
+	await harness.step_actions(parsed["inputs"])
+	var matches: bool = harness.trace.size() == parsed["observations"].size()
+	if matches:
+		for i in range(parsed["observations"].size()):
+			if harness.trace[i] != parsed["observations"][i]:
+				matches = false
+				break
+	check(matches, "replay verification matches")
+	check(float(harness.observe()["numbers"]["kills"]) >= 1.0, "replay reached kill")
+	harness.stop()
+
+func _verify_repeated_runs(harness, adapter) -> void:
+	var inputs := PackedStringArray()
+	var diagonal: String = str(adapter.normalize_action(adapter.format_action(-0.083045, 0.996546, true, false))["value"])
+	var attack: String = str(adapter.normalize_action(adapter.format_action(0.5, 0.5, true, false))["value"])
+	for i in range(24):
+		inputs.append(attack if i % 4 == 3 else diagonal)
+	var baseline := PackedStringArray()
+	var has_baseline := false
+	for run_index in range(10):
+		check(harness.start(4242) == "", "start repeated run %d" % (run_index + 1))
+		await harness.step_actions(inputs)
+		var trace_now: PackedStringArray = harness.trace.duplicate()
+		harness.stop()
+		if not has_baseline:
+			baseline = trace_now
+			has_baseline = true
+		else:
+			check(_trace_matches(baseline, trace_now), "repeated run %d trace matches" % (run_index + 1))
+
+func _verify_scenario(harness, adapter, manifest, scenario_id: String) -> void:
+	var scenario = manifest.find_scenario(scenario_id)
+	check(scenario != null, "scenario exists: " + scenario_id)
+	if scenario == null:
+		return
+	var condition = _condition_script.new()
+	var condition_error: String = condition.parse_text(str(scenario["condition"]), manifest.metrics)
+	check(condition_error == "", "scenario condition parses: " + scenario_id + " " + condition_error)
+	var options_text = null
+	if scenario["options"] != null:
+		options_text = _json.encode(scenario["options"])
+	var policy_result: Dictionary = adapter.create_policy(str(scenario["policy"]), options_text)
+	check(bool(policy_result.get("ok", false)), "scenario policy created: " + scenario_id)
+	if not bool(policy_result.get("ok", false)):
+		return
+	var policy = policy_result["value"]
+	check(harness.start(int(scenario["seed"])) == "", "scenario start: " + scenario_id)
+	var observation = harness.observe()
+	var ticks := 0
+	var reached := false
+	var ticks_per_second: int = max(1, Engine.physics_ticks_per_second)
+	var limit := int(ceil(float(scenario["timeout_ms"]) / 1000.0 * float(ticks_per_second)))
+	while ticks <= limit:
+		var met: bool = condition.evaluate(observation)
+		check(condition.error_message == "", "scenario condition evaluates: " + scenario_id)
+		if met:
+			reached = true
+			break
+		var normalized: Dictionary = adapter.normalize_action(policy.decide(observation))
+		if not bool(normalized.get("ok", false)):
+			check(false, "scenario action normalizes: " + scenario_id + " " + str(normalized.get("error", "")))
+			break
+		observation = await harness.step_actions([str(normalized["value"])])
+		if observation == null:
+			check(false, "scenario step: " + scenario_id + " " + harness.last_error)
+			break
+		ticks += 1
+	check(reached, "scenario reached: " + scenario_id)
+	check(ticks < limit, "scenario within timeout: " + scenario_id)
+	if scenario_id == "first-kill":
+		check(float(observation["numbers"]["kills"]) >= 1.0, "first-kill defeated enemy")
+	harness.stop()
+
+func _verify_conditions(manifest) -> void:
+	var condition = _condition_script.new()
+	var parse_error: String = condition.parse_text(
+		"kills >= 1 and (state == \"Running\" or state == Paused)",
+		manifest.metrics
+	)
+	check(parse_error == "", "condition parses: " + parse_error)
+	var baseline := {"json": "{}", "numbers": {"kills": 0.0, "time": 0.0}, "texts": {"state": "Running"}}
+	check(not condition.evaluate(baseline), "condition false at baseline")
+	var killed := {"json": "{}", "numbers": {"kills": 1.0, "time": 0.0}, "texts": {"state": "Running"}}
+	check(condition.evaluate(killed), "condition true after kill")
+
+	var precedence = _condition_script.new()
+	var precedence_error: String = precedence.parse_text(
+		"kills >= 1 and state == \"Running\" or time > 0",
+		manifest.metrics
+	)
+	check(precedence_error == "", "precedence condition parses: " + precedence_error)
+	check(not precedence.evaluate(baseline), "precedence false with no kill and no time")
+	check(precedence.evaluate({"numbers": {"kills": 1.0, "time": 0.0}, "texts": {"state": "Running"}}), "precedence and binds first")
+	check(precedence.evaluate({"numbers": {"kills": 0.0, "time": 1.0}, "texts": {"state": "Paused"}}), "precedence or matches")
+
+	var unknown = _condition_script.new()
+	check(unknown.parse_text("bogus > 1", manifest.metrics) != "", "unknown condition metric rejected")
+	var text_order = _condition_script.new()
+	check(text_order.parse_text("state > 1", manifest.metrics) != "", "text ordering rejected")
+	var empty = _condition_script.new()
+	check(empty.parse_text("   ", manifest.metrics) == "Condition must not be empty.", "empty condition rejected")
+	var bad_syntax = _condition_script.new()
+	check(bad_syntax.parse_text("kills >=", manifest.metrics) != "", "incomplete comparison rejected")
+	var missing_metric = _condition_script.new()
+	check(missing_metric.parse_text("kills >= 1", manifest.metrics) == "", "number condition parses")
+	check(not missing_metric.evaluate({"numbers": {}, "texts": {}}), "missing metric returns false")
+	check(missing_metric.error_message != "", "missing metric sets error")
+
+func _verify_core_rules(manifest) -> void:
+	var replay_result: Dictionary = _replay_format.build(
+		7,
+		PackedStringArray(["{\"moveX\":0}"]),
+		PackedStringArray(["{\"tick\":0}", "{\"tick\":1}"])
+	)
+	check(bool(replay_result["ok"]), "manual replay builds")
+	check(
+		str(replay_result.get("replay", "")) == "{\"schemaVersion\":1,\"seed\":7,\"ticks\":1,\"inputs\":[{\"moveX\":0}],\"observations\":[{\"tick\":0},{\"tick\":1}]}",
+		"replay format is canonical: " + str(replay_result.get("replay", ""))
+	)
+	var bad_replay: Dictionary = _replay_format.parse("{\"schemaVersion\":2,\"seed\":1,\"ticks\":0,\"inputs\":[],\"observations\":[{}]}")
+	check(not bool(bad_replay["ok"]) and str(bad_replay["error"]).contains("schemaVersion"), "replay rejects unsupported schema")
+	var mismatched: Dictionary = _replay_format.parse("{\"schemaVersion\":1,\"seed\":1,\"ticks\":1,\"inputs\":[],\"observations\":[{}]}")
+	check(not bool(mismatched["ok"]), "replay rejects tick mismatch")
+	var wrong_obs: Dictionary = _replay_format.parse("{\"schemaVersion\":1,\"seed\":1,\"ticks\":0,\"inputs\":[],\"observations\":[]}")
+	check(not bool(wrong_obs["ok"]), "replay rejects wrong observation count")
+
+	var bad_manifest = _manifest_script.new()
+	check(bad_manifest.from_dictionary({}) != "", "manifest rejects empty object")
+
+	var fixture_probe = _adapter_script.new()
+	var fixture_manifest: Dictionary = fixture_probe.get_manifest()
+	fixture_probe.free()
+	var protocol_manifest = _manifest_script.new()
+	var protocol_source: Dictionary = fixture_manifest.duplicate(true)
+	protocol_source["protocolVersion"] = 2
+	check(
+		protocol_manifest.from_dictionary(protocol_source).contains("Unsupported protocolVersion"),
+		"manifest rejects unsupported protocolVersion"
+	)
+	var name_manifest = _manifest_script.new()
+	var name_source: Dictionary = fixture_manifest.duplicate(true)
+	name_source["name"] = " "
+	check(name_manifest.from_dictionary(name_source).contains("name"), "manifest rejects empty name")
+	var metric_manifest = _manifest_script.new()
+	var metric_source: Dictionary = fixture_manifest.duplicate(true)
+	metric_source["metrics"].append(metric_source["metrics"][0].duplicate())
+	check(metric_manifest.from_dictionary(metric_source).contains("Duplicate metric"), "manifest rejects duplicate metric")
+	var policy_manifest = _manifest_script.new()
+	var policy_source: Dictionary = fixture_manifest.duplicate(true)
+	policy_source["scenarios"][0]["policy"] = "missing_policy"
+	check(policy_manifest.from_dictionary(policy_source).contains("unknown policy"), "manifest rejects unknown scenario policy")
+	var default_manifest = _manifest_script.new()
+	var default_source: Dictionary = fixture_manifest.duplicate(true)
+	default_source["defaultPolicy"] = "missing_policy"
+	check(default_manifest.from_dictionary(default_source).contains("Default policy"), "manifest rejects unknown default policy")
+	var condition_manifest = _manifest_script.new()
+	var condition_source: Dictionary = fixture_manifest.duplicate(true)
+	condition_source["scenarios"][0]["condition"] = "bogus > 1"
+	check(condition_manifest.from_dictionary(condition_source).contains("invalid condition"), "manifest rejects invalid scenario condition")
+	var shape_manifest = _manifest_script.new()
+	var shape_source: Dictionary = fixture_manifest.duplicate(true)
+	shape_source["metrics"] = {}
+	check(shape_manifest.from_dictionary(shape_source).contains("required"), "manifest rejects non-array metrics")
+
+	var formatted: String = _json.encode({
+		"whole": 1.0,
+		"fraction": 0.70710678,
+		"negativeZero": -0.0,
+		"text": "a\"b\\c\n",
+		"list": [1.0, 2.5, true, null],
+	})
+	check(
+		formatted == "{\"whole\":1,\"fraction\":0.707107,\"negativeZero\":0,\"text\":\"a\\\"b\\\\c\\n\",\"list\":[1,2.5,true,null]}",
+		"canonical json encode: " + formatted
+	)
+	check(is_equal_approx(_json.normalize_number(-0.0000001), 0.0), "normalize small negative to zero")
+
+func _create_adapter():
+	var adapter = _adapter_script.new()
+	adapter.name = "Adapter"
+	return adapter
+
+func _repeat(text: String, count: int) -> Array:
+	var result := []
+	for i in range(count):
+		result.append(text)
+	return result
+
+func _trace_matches(left: PackedStringArray, right: PackedStringArray) -> bool:
+	if left.size() != right.size():
+		return false
+	for i in range(left.size()):
+		if left[i] != right[i]:
+			return false
+	return true
+
+func _read_player_z(observation_json: String) -> float:
+	var root = JSON.parse_string(observation_json)
+	return float(root["player"]["z"])
+
+func check(condition: bool, name: String) -> void:
+	if not condition:
+		_failures.append(name)

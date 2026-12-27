@@ -1,5 +1,5 @@
 name: Compatibility / version report
-description: Report whether a specific Godot .NET, .NET SDK, Node.js or OS version works or fails.
+description: Report whether a specific Godot, Node.js or OS version works or fails.
 labels:
   - compatibility
 body:
@@ -13,16 +13,8 @@ body:
     id: godot
     attributes:
       label: Godot version and build
-      description: Engine version, .NET or standard build, and the exact executable used (console vs GUI).
-      placeholder: "e.g. 4.8.stable.mono, console executable"
-    validations:
-      required: true
-  - type: input
-    id: dotnet
-    attributes:
-      label: .NET SDK
-      description: Output of `dotnet --version`.
-      placeholder: "e.g. 10.0.405"
+      description: Engine version, standard or .NET build, and the exact executable used (console vs GUI).
+      placeholder: "e.g. 4.8.stable or 4.8.stable.mono, console executable"
     validations:
       required: true
   - type: input
@@ -45,11 +37,10 @@ body:
     attributes:
       label: Component
       options:
-        - addons/agent_play/Core
-        - addons/agent_play/Godot
-        - Fixture / headless runner
+        - addons/agent_play runtime (GDScript)
+        - Fixture / headless runner / sandbox
         - mcp-server
-        - Tests / CI
+        - CI / compatibility
         - All
     validations:
       required: true

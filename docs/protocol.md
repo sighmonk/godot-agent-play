@@ -7,27 +7,35 @@ the README.
 ## Compatibility
 
 The line protocol, condition language and replay format are independent of the Godot runtime
-version as long as the bridge implements this contract. Supported engines are Godot 4.8.x .NET
-(`net10.0`) and Godot 4.7.x .NET (`net8.0`); see [README.md](../README.md#compatibility) for the
-full matrix, .NET targets and limitations. Godot 4.x standard builds (GDScript-only), Godot builds
-without .NET and Godot 3.x are not supported; GDScript support is tracked in
-[#27](https://github.com/sighmonk/godot-agent-play/issues/27).
+version as long as the bridge implements this contract. The runtime is GDScript and works on Godot
+4.2 or newer with standard and .NET builds; see [README.md](../README.md#compatibility) for the full
+matrix. **Windows + Godot 4.2:** Godot 4.2 cannot read piped stdin on Windows, so the stdio bridge
+writes `{"ready":false,"error":"..."}` and exits 1; use Godot 4.3+ on Windows or Linux/macOS for
+4.2. Godot 3.x is not supported.
 
 ## Bridge line protocol
 
-The MCP server spawns:
+The MCP server spawns one of these commands, depending on the launch mode:
 
 ```text
+# no-addon runtime (default): bundled launcher outside the project
+<godot> --headless --path <project-dir> [extra Godot args] --script <package>/addons/agent_play/agent_play_bridge_main.gd -- --adapter=<res://script>
+
+# addon runtime pinned with --runtime
+<godot> --headless --path <project-dir> [extra Godot args] --script <project-dir>/addons/agent_play/agent_play_bridge_main.gd -- --adapter=<res://script>
+
+# editor-authored bridge scene
 <godot> --headless --path <project-dir> [extra Godot args] <bridge-scene>
 ```
 
 Extra Godot arguments come from repeatable `--godot-arg <arg>` server options and are inserted
-verbatim before the bridge scene.
+verbatim before the launcher or scene. `--adapter` and `--bridge-scene` are mutually exclusive;
+`--runtime` requires `--adapter`.
 
-The bridge scene's `AgentPlayBridge` reads one JSON command per stdin line and writes one response
-per stdout line prefixed with `@agent-play ` (a single space after the prefix). Other stdout lines
-are Godot/game logs and are ignored for framing (the client keeps recent lines for error context).
-Stderr is captured the same way.
+The bridge reads one JSON command per stdin line and writes one response per stdout line prefixed
+with `@agent-play ` (a single space after the prefix). Other stdout lines are Godot/game logs and
+are ignored for framing (the client keeps recent lines for error context). Stderr is captured the
+same way.
 
 Startup output:
 
@@ -35,9 +43,10 @@ Startup output:
 {"ready":true,"protocolVersion":1}
 ```
 
-On startup failure the bridge writes `{"ready":false,"error":"..."}` and exits with code 1. Requests
-are processed one at a time; a request sent while another is running remains queued. On stdin EOF
-the bridge stops the active run and exits 0.
+On startup failure (missing adapter, invalid adapter script, invalid manifest, unsupported Windows
+4.2) the bridge writes `{"ready":false,"error":"..."}` and exits with code 1. Requests are processed
+one at a time; a request sent while another is running remains queued. On stdin EOF the bridge stops
+the active run and exits 0.
 
 Request shape:
 
@@ -51,9 +60,10 @@ Response shape:
 {"id":1,"ok":true,"seed":24301,"tick":0,"observation":{...}}
 ```
 
-Errors keep the same envelope with `"ok":false` and `"error":"user-facing message"`. Invalid
-commands, arguments and adapter validation errors are user-facing; unexpected internal exceptions
-are logged with `GD.PushError` and reported as `Internal error: ...`.
+Errors keep the same envelope with `"ok":false` and `"error":"user-facing message"`. Invalid JSON,
+commands, arguments and adapter validation errors are returned as user-facing errors. Invalid JSON
+or a non-object payload is rejected with `id: null`; a JSON object missing a valid `cmd` echoes its
+`id`.
 
 ### Commands
 
@@ -108,7 +118,7 @@ action/option validation happens in the adapter and comes back as a tool error.
 
 ## Condition language
 
-Used by `run_until`, scenario validation and `AgentPlayCondition`.
+Used by `run_until`, scenario validation and `agent_play_condition.gd`.
 
 ```text
 expression  := term ("or" term)*
@@ -123,8 +133,9 @@ comparison  := metric operator value
 - Metric names and keywords are case-insensitive; metric names must be identifiers from the
   manifest (`and` and `or` are reserved).
 - `and` binds tighter than `or`; nesting is limited to 32 levels.
-- Parsing errors throw `FormatException` with a position. Evaluating a condition when the
-  observation lacks a declared metric throws `InvalidOperationException`.
+- Parsing errors return a message with a 1-based position (`Invalid condition: ...` in
+  `run_until`). Evaluating a condition when the observation lacks a declared metric sets an error
+  and `run_until` fails with `Condition evaluation failed: ...` instead of treating it as false.
 
 ## Replay format
 
@@ -150,10 +161,12 @@ comparison  := metric operator value
 - `observations` contains the canonical observation JSON objects for tick 0 and every completed
   tick, so `observations.length == inputs.length + 1`.
 - `inputs` and `observations` entries are stored as raw JSON objects (not strings) in the file;
-  verification compares observation JSON strings byte-for-byte after replaying the normalized
-  inputs.
+  they are re-encoded canonically with `agent_play_json.gd` when parsed, and verification compares
+  observation JSON strings byte-for-byte after replaying the normalized inputs.
 - `schemaVersion` must be `1`; missing `ticks` or a `ticks` value different from `inputs.length` is
   rejected.
+- Replay input entries are normalized through the adapter before any active run is stopped, so an
+  invalid replay leaves the current run intact.
 
 ## Limits
 
@@ -177,8 +190,8 @@ stalls cannot make a run unbounded.
   changes to the line protocol, manifest fields, condition grammar or replay envelope semantics.
 - **`observationSchemaVersion`** belongs to the adapter: bump it whenever observation fields change
   and update scenario/condition expectations with it.
-- **Replay `schemaVersion`** versions the replay envelope. `AgentPlayReplayFormat` rejects versions
-  other than `1`.
+- **Replay `schemaVersion`** versions the replay envelope. `agent_play_replay_format.gd` rejects
+  versions other than `1`.
 - **MCP server version** is reported in `initialize.serverInfo.version` and printed by `--version`.
 - Update `addons/agent_play` and the MCP server together; they are released from the same
   repository and tested against each other.

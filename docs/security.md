@@ -9,15 +9,18 @@ authentication layer. To report a vulnerability, follow the private process in
 
 - The MCP server is a child process launched by the local MCP client. It communicates over stdin and
   stdout only; it opens no network ports.
-- The server spawns your Godot executable with `--headless --path <project> [extra Godot args]
-  <bridge-scene>` (extra args come only from the explicit `--godot-arg` server option). The
-  Godot process runs with your user's permissions and can read and write files inside the project
-  (for example replays). Treat access to the MCP server as equivalent to running the game locally.
+- The server spawns your Godot executable with `--headless --path <project> [extra Godot args]`
+  followed by either `--script <runtime-launcher> -- --adapter=<res://script>` (default no-addon
+  runtime from the package, or `--runtime` inside the project) or your `--bridge-scene` path (extra
+  args come only from the explicit `--godot-arg` server option). The Godot process runs with your
+  user's permissions and can read and write files inside the project (for example replays) and the
+  adapter/runtime scripts it is told to load. Treat access to the MCP server as equivalent to
+  running the game locally.
 - The Godot process stdout is parsed for `@agent-play ` lines. Other game output is ignored for
   framing and only a bounded tail is kept for error messages; do not rely on this as a log sink.
 - Do not expose the stdio server through a network bridge, remote shell or shared service. Do not
-  run it against an untrusted project (a project can run arbitrary code in its adapter, build
-  scripts and scenes).
+  run it against an untrusted project (a project can run arbitrary code in its adapter, scripts
+  and scenes).
 
 ## Replays and file paths
 
@@ -34,9 +37,9 @@ authentication layer. To report a vulnerability, follow the private process in
 
 ## Input limits and stability
 
-- Fixed maximums (`MaxStepTicks` 1200, `MaxReplayTicks` 7200, `run_until` timeout 100..60000 ms)
-  bound a single request. The MCP server also bounds bridge command timeouts and restarts a timed-out
-  bridge.
+- Fixed maximums (`MAX_STEP_TICKS` 1200, `MAX_REPLAY_TICKS` 7200, `run_until` timeout 100..60000 ms)
+  bound a single request. The MCP server also bounds bridge command timeouts and restarts a
+  timed-out bridge.
 - The bridge processes requests serially and ignores nothing silently: errors return a tool error
   or JSON-RPC error to the client.
 - Unknown tool arguments, invalid types, invalid options and unknown metrics are rejected with
@@ -54,12 +57,12 @@ authentication layer. To report a vulnerability, follow the private process in
 
 Do not ship the development tooling in released games:
 
-- Exclude `addons/agent_play/*`, bridge/runner scenes and adapter scripts from Godot export presets.
-- Exclude the addon C# scripts from exported assemblies with the conditional `Compile Remove` shown
-  in [adapting.md](adapting.md#keeping-tooling-out-of-exports).
-- Do not reference the bridge or runner scenes from your main scene, autoloads or shipped resources.
-- Keep replay directories and MCP client configuration local.
+- Exclude `addons/agent_play/*` (if installed), `AgentPlay/*` (adapters) and any bridge/runner scenes
+  from Godot export presets.
+- Do not reference the bridge, runner or adapter scripts from your main scene, autoloads or shipped
+  resources; the default no-addon runtime keeps the engine launcher outside the project entirely.
+- Keep replay directories (`.agent-play/`) and MCP client configuration local.
 
-The addon includes no debug menus, cheat keys or release-facing toggles; the bridge runs only when a
-scene containing `AgentPlayBridge` is explicitly launched. `AgentPlayRunner` runs only when its
-scene is explicitly launched, so keep that scene out of exports too.
+The runtime includes no debug menus, cheat keys or release-facing toggles; the bridge runs only when
+the bundled launcher is explicitly started with `--script` (or a scene containing
+`agent_play_bridge.gd` is launched), and the runner only when its launcher is explicitly started.

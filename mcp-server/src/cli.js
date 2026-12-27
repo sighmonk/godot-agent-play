@@ -16,33 +16,75 @@ export function usage() {
     "",
     "Usage:",
     "  godot-agent-play [options]                 Run the MCP stdio server",
-    "  godot-agent-play config --client <name> [--project <dir>] [--bridge-scene <path>]",
-    "  godot-agent-play init-adapter <project> [--name <ClassName>] [--force]",
+    "  godot-agent-play config --client <name> [--project <dir>] [--adapter <path> | --bridge-scene <path>]",
+    "  godot-agent-play init-adapter <project> [--name <Name>] [--force]",
     "  godot-agent-play install-addon <project> [--force]",
     "  godot-agent-play --help | --version",
     "",
+    "Launch modes (one GDScript runtime, two ways to run it):",
+    "  --adapter <res://...>  Default no-addon runtime: res:// path of the game adapter script",
+    "                         (or AGENT_PLAY_ADAPTER). The bundled runtime outside the project is",
+    "                         launched with --script; nothing has to be copied into the project.",
+    "  --runtime <res://...>  Optional with --adapter: pin an addon-installed launcher inside the",
+    "                         project, e.g. res://addons/agent_play/agent_play_bridge_main.gd",
+    "                         (or AGENT_PLAY_RUNTIME). Requires install-addon.",
+    "  --bridge-scene <path>  res:// path of an editor-authored bridge scene (or",
+    "                         AGENT_PLAY_BRIDGE_SCENE). Mutually exclusive with --adapter.",
+    "",
     "Server options:",
     "  --project <dir>        Godot project directory (default: current directory)",
-    "  --godot <path>         Godot 4 .NET executable (default: GODOT_BIN/GODOT_PATH/GODOT then godot)",
-    "  --bridge-scene <path>  res:// path of the authored bridge scene (or AGENT_PLAY_BRIDGE_SCENE)",
+    "  --godot <path>         Godot 4 executable, standard or .NET (default: GODOT_BIN/GODOT_PATH/GODOT then godot)",
     "  --replays-dir <dir>    Replay directory (or AGENT_PLAY_REPLAYS_DIR; default <project>/.agent-play/replays)",
-    "  --godot-arg <arg>      Extra Godot argument placed before the bridge scene (repeatable;",
+    "  --godot-arg <arg>      Extra Godot argument placed before the bridge (repeatable;",
     "                         also --godot-arg=<arg>, e.g. --godot-arg=--fixed-fps --godot-arg=60)",
     "  --verbose              Log bridge traffic to stderr",
     "",
     "Config options (prints a copy-paste MCP client config to stdout and the target file to stderr):",
     `  --client <name>        ${CLIENT_NAMES.join(", ")}`,
     "  --project <dir>        Godot project directory (default: current directory)",
-    "  --bridge-scene <path>  res:// path of the authored bridge scene (or AGENT_PLAY_BRIDGE_SCENE)",
+    "  --adapter <res://...>  res:// path of the game adapter script",
+    "  --runtime <res://...>  Optional project addon launcher (requires --adapter)",
+    "  --bridge-scene <path>  res:// path of an editor-authored bridge scene",
     "  --godot <path>         Add --godot <path> to the generated config",
     "  --replays-dir <dir>    Add --replays-dir <dir> to the generated config",
     "  --godot-arg <arg>      Add an extra Godot argument to the generated config (repeatable)",
     "  --node <path>          Node executable for the generated config (default: current node)",
     "",
-    "The bridge scene must have a root node using res://addons/agent_play/Godot/AgentPlayBridge.cs",
-    "and a child node implementing IAgentPlayAdapter (see docs/adapting.md and docs/clients.md).",
+    "The adapter script implements the GDScript adapter contract (see docs/adapting.md); a bridge",
+    "scene root uses res://addons/agent_play/agent_play_bridge.gd and has the adapter as a child.",
     "",
   ].join("\n");
+}
+
+function resolveBridgeTarget(options) {
+  const adapterPath = (options.adapterPath ?? "").trim();
+  const runtimePath = (options.runtimePath ?? "").trim();
+  const bridgeScene = (options.bridgeScene ?? "").trim();
+  if (adapterPath && bridgeScene) {
+    throw new CliError("--adapter and --bridge-scene are mutually exclusive.");
+  }
+  if (runtimePath && bridgeScene) {
+    throw new CliError("--runtime is only valid with --adapter, not with --bridge-scene.");
+  }
+  if (runtimePath && !adapterPath) {
+    throw new CliError("--runtime requires --adapter.");
+  }
+  if (!adapterPath && !bridgeScene) {
+    throw new CliError(
+      "Provide --adapter <res://...> (recommended, no addon needed) or --bridge-scene <res://...> " +
+        "(or set AGENT_PLAY_ADAPTER / AGENT_PLAY_BRIDGE_SCENE).",
+    );
+  }
+  if (adapterPath && !adapterPath.startsWith("res://")) {
+    throw new CliError(`--adapter must be a res:// path: ${adapterPath}`);
+  }
+  if (runtimePath && !runtimePath.startsWith("res://")) {
+    throw new CliError(`--runtime must be a res:// path: ${runtimePath}`);
+  }
+  if (bridgeScene && !bridgeScene.startsWith("res://")) {
+    throw new CliError(`--bridge-scene must be a res:// path: ${bridgeScene}`);
+  }
+  return { adapterPath, runtimePath, bridgeScene };
 }
 
 export function resolveGodotPath(options = {}) {
@@ -98,7 +140,7 @@ function parseInitAdapterArgs(argv, { cwd }) {
     } else if (arg === "--name" || arg.startsWith("--name=")) {
       const value = arg.startsWith("--name=") ? arg.slice("--name=".length) : argv[++i];
       if (value === undefined || value.length === 0 || value.startsWith("--")) {
-        throw new CliError("Option --name requires a C# class name.");
+        throw new CliError("Option --name requires an adapter name (a GDScript identifier).");
       }
       name = value;
     } else if (arg.startsWith("-")) {
@@ -119,6 +161,8 @@ function parseConfigArgs(argv, options) {
   const { cwd, env } = options;
   let client = "";
   let projectDir = cwd;
+  let adapterPath = (env.AGENT_PLAY_ADAPTER ?? "").trim();
+  let runtimePath = (env.AGENT_PLAY_RUNTIME ?? "").trim();
   let bridgeScene = (env.AGENT_PLAY_BRIDGE_SCENE ?? "").trim();
   let godotPath = "";
   let replaysDir = "";
@@ -140,6 +184,10 @@ function parseConfigArgs(argv, options) {
       client = nextValue().trim().toLowerCase();
     } else if (arg === "--project") {
       projectDir = resolve(cwd, nextValue());
+    } else if (arg === "--adapter") {
+      adapterPath = nextValue().trim();
+    } else if (arg === "--runtime") {
+      runtimePath = nextValue().trim();
     } else if (arg === "--bridge-scene") {
       bridgeScene = nextValue().trim();
     } else if (arg === "--godot") {
@@ -167,16 +215,14 @@ function parseConfigArgs(argv, options) {
       `Unknown client '${client}'. Supported clients: ${CLIENT_NAMES.join(", ")}.`,
     );
   }
-  if (!bridgeScene) {
-    throw new CliError(
-      "--bridge-scene is required (or set AGENT_PLAY_BRIDGE_SCENE) with the res:// path of your bridge scene.",
-    );
-  }
+  const target = resolveBridgeTarget({ adapterPath, runtimePath, bridgeScene });
   return {
     command: "config",
     client: resolvedClient,
     projectDir,
-    bridgeScene,
+    adapterPath: target.adapterPath,
+    runtimePath: target.runtimePath,
+    bridgeScene: target.bridgeScene,
     godotPath,
     replaysDir,
     godotArgs,
@@ -222,6 +268,8 @@ function parseServeArgs(argv, options) {
     command: "serve",
     projectDir: cwd,
     godotPath: "",
+    adapterPath: (env.AGENT_PLAY_ADAPTER ?? "").trim(),
+    runtimePath: (env.AGENT_PLAY_RUNTIME ?? "").trim(),
     bridgeScene: (env.AGENT_PLAY_BRIDGE_SCENE ?? "").trim(),
     replaysDir: "",
     godotArgs: [],
@@ -249,6 +297,10 @@ function parseServeArgs(argv, options) {
       result.godotArgs.push(readGodotArg(arg, argv, () => ++i));
     } else if (arg === "--godot") {
       result.godotPath = nextValue();
+    } else if (arg === "--adapter") {
+      result.adapterPath = nextValue().trim();
+    } else if (arg === "--runtime") {
+      result.runtimePath = nextValue().trim();
     } else if (arg === "--bridge-scene") {
       result.bridgeScene = nextValue().trim();
     } else if (arg === "--replays-dir") {
@@ -259,11 +311,10 @@ function parseServeArgs(argv, options) {
       throw new CliError(`Unknown argument: ${arg}`);
     }
   }
-  if (!result.bridgeScene) {
-    throw new CliError(
-      "--bridge-scene is required (or set AGENT_PLAY_BRIDGE_SCENE) with the res:// path of your bridge scene.",
-    );
-  }
+  const target = resolveBridgeTarget(result);
+  result.adapterPath = target.adapterPath;
+  result.runtimePath = target.runtimePath;
+  result.bridgeScene = target.bridgeScene;
   if (!result.godotPath) {
     result.godotPath = resolveGodotPath(options);
   }
@@ -306,18 +357,21 @@ export function formatInstallInstructions(result) {
   return [
     `Installed godot-agent-play addon into ${result.target}`,
     "",
-    "Next steps:",
-    "1. Author a bridge scene in the Godot editor: root node with script",
-    "   res://addons/agent_play/Godot/AgentPlayBridge.cs and a child node implementing",
-    "   IAgentPlayAdapter (see docs/adapting.md). Save it, for example as res://AgentPlay/Bridge.tscn.",
-    "2. Build the project: dotnet build",
-    "3. Point the MCP server at the scene:",
-    `   godot-agent-play --project "${result.projectDir}" --bridge-scene res://AgentPlay/Bridge.tscn`,
-    "4. Keep dev tooling out of exported games:",
-    "   - Exclude addons/agent_play/*, your bridge scene and its adapter scripts in the export preset.",
-    "   - Add to your .csproj:",
-    '     <Compile Remove="addons/agent_play/**/*.cs" Condition="\'$(Configuration)\' == \'ExportDebug\' or \'$(Configuration)\' == \'ExportRelease\'" />',
-    "   - Keep the MCP server and replay files local (never ship them with the game).",
+    "The addon is optional: the default no-addon runtime launches the bundled copy of the same",
+    "GDScript files with `--script`, so nothing has to live in the project.",
+    "",
+    "Next steps with the addon installed (Godot 4.2+; the Windows stdio bridge needs 4.3+):",
+    "1. Create an adapter script (or run `godot-agent-play init-adapter <project>`).",
+    "2. Point the MCP server at the adapter and the project addon runtime:",
+    `   godot-agent-play --project "${result.projectDir}" --adapter res://AgentPlay/GameAdapter.gd \\`,
+    "     --runtime res://addons/agent_play/agent_play_bridge_main.gd",
+    "3. Optional: in the Godot editor author a bridge scene: root Node with script",
+    "   res://addons/agent_play/agent_play_bridge.gd and a child Node with the adapter script;",
+    "   then start the server with --bridge-scene res://AgentPlay/Bridge.tscn instead of --adapter.",
+    "4. Optional headless runner:",
+    `   godot --headless --path "${result.projectDir}" --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://AgentPlay/GameAdapter.gd --scenario=idle-2s`,
+    "5. Keep dev tooling out of exported games: exclude addons/agent_play/*, AgentPlay/* and any",
+    "   bridge scene in the export preset, and keep .agent-play/ out of version control.",
     "",
   ].join("\n");
 }

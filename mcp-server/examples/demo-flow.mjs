@@ -32,8 +32,8 @@ function startMcpServer(options) {
     cliPath,
     "--project",
     packageRoot,
-    "--bridge-scene",
-    "res://Fixture/FixtureBridge.tscn",
+    "--adapter",
+    "res://Fixture/FixtureAdapter.gd",
   ];
   if (options.godot) {
     args.push("--godot", options.godot);

@@ -59,7 +59,15 @@ export function resolveClientName(name) {
 
 export function buildServerInvocation(options) {
   const command = options.nodePath || process.execPath;
-  const args = [CLI_PATH, "--project", options.projectDir, "--bridge-scene", options.bridgeScene];
+  const args = [CLI_PATH, "--project", options.projectDir];
+  if (options.adapterPath) {
+    args.push("--adapter", options.adapterPath);
+    if (options.runtimePath) {
+      args.push("--runtime", options.runtimePath);
+    }
+  } else if (options.bridgeScene) {
+    args.push("--bridge-scene", options.bridgeScene);
+  }
   if (options.godotPath) {
     args.push("--godot", options.godotPath);
   }
