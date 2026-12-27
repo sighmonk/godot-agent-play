@@ -102,3 +102,129 @@ jobs:
         env:
           GODOT_BIN: godot
         run: node --test mcp-server/test/integration.test.mjs
+
+  compatibility:
+    name: Compatibility (Godot ${{ matrix.godot }}, Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - godot: "4.8.0"
+            godot_sdk: "4.8.0"
+            dotnet: "10.0.x"
+            tfm: "net10.0"
+            node: "24"
+          - godot: "4.7.2"
+            godot_sdk: "4.7.2"
+            dotnet: "8.0.x"
+            tfm: "net8.0"
+            node: "22"
+          - godot: "4.7.2"
+            godot_sdk: "4.7.2"
+            dotnet: "8.0.x"
+            tfm: "net8.0"
+            node: "24"
+    env:
+      COMPAT_TFM: ${{ matrix.tfm }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ matrix.dotnet }}
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ matrix.tfm }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-${{ matrix.tfm }}-
+
+      - name: Set up Godot (.NET)
+        uses: chickensoft-games/setup-godot@v2.4.3
+        with:
+          version: ${{ matrix.godot }}
+          use-dotnet: true
+          include-templates: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Retarget checkout for the compatibility matrix
+        env:
+          GODOT_SDK_VERSION: ${{ matrix.godot_sdk }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const rootProject = "Godot.AgentPlay.csproj";
+            const testProject = "Tests/AgentPlay.Tests/AgentPlay.Tests.csproj";
+            const root = fs.readFileSync(rootProject, "utf8");
+            fs.writeFileSync(
+              rootProject,
+              root.replace(/Godot\.NET\.Sdk\/[0-9.]+/, `Godot.NET.Sdk/${process.env.GODOT_SDK_VERSION}`),
+            );
+            for (const file of [rootProject, testProject]) {
+              const text = fs.readFileSync(file, "utf8");
+              fs.writeFileSync(
+                file,
+                text.replace(
+                  "<TargetFramework>net10.0</TargetFramework>",
+                  `<TargetFramework>${process.env.COMPAT_TFM}</TargetFramework>`,
+                ),
+              );
+            }
+          '
+
+      - name: Import Godot project
+        run: godot --headless --path . --import
+
+      - name: Restore and build
+        run: |
+          set -euo pipefail
+          dotnet restore Godot.AgentPlay.sln --nologo
+          dotnet build Godot.AgentPlay.sln -c Debug --no-restore --nologo
+
+      - name: Run .NET tests
+        run: dotnet test Godot.AgentPlay.sln -c Debug --no-build --nologo
+
+      - name: Run fixture sandbox
+        run: |
+          set -euo pipefail
+          status=0
+          output="$(godot --headless --path . res://Fixture/FixtureSandbox.tscn 2>&1)" || status=$?
+          printf '%s\n' "$output"
+          if [ "$status" -ne 0 ] || ! grep -q '\[FixtureSandbox\] PASS' <<<"$output"; then
+            echo "::error::Fixture sandbox failed (exit ${status})."
+            exit 1
+          fi
+
+      - name: Run fixture scenarios with the headless runner
+        run: |
+          set -euo pipefail
+          for scenario in idle-2s first-kill; do
+            echo "::group::Scenario ${scenario}"
+            status=0
+            output="$(godot --headless --path . res://Fixture/FixtureRunner.tscn -- --scenario="${scenario}" 2>&1)" || status=$?
+            printf '%s\n' "$output"
+            if [ "$status" -ne 0 ] || ! grep -q '^DONE ' <<<"$output"; then
+              echo "::error::Fixture runner scenario failed: ${scenario} (exit ${status})."
+              exit 1
+            fi
+            echo "::endgroup::"
+          done
+
+      - name: Run Node unit tests
+        run: node --test mcp-server/test/unit.test.mjs
+
+      - name: Run MCP integration test
+        env:
+          GODOT_BIN: godot
+        run: node --test mcp-server/test/integration.test.mjs
