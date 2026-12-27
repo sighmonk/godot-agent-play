@@ -1,0 +1,28 @@
+{
+  "name": "godot-agent-play",
+  "version": "0.1.0",
+  "description": "Deterministic headless agent play and replay verification for Godot 4 .NET games over MCP.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Sajmon Koniec",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "godot-agent-play": "mcp-server/bin/godot-agent-play.js"
+  },
+  "files": [
+    "addons/agent_play",
+    "mcp-server/bin",
+    "mcp-server/src",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node mcp-server/bin/godot-agent-play.js",
+    "test": "node --test mcp-server/test/*.test.mjs",
+    "test:unit": "node --test mcp-server/test/unit.test.mjs",
+    "test:integration": "node --test mcp-server/test/integration.test.mjs"
+  }
+}

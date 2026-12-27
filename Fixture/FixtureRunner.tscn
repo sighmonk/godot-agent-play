@@ -1,0 +1,10 @@
+[gd_scene format=3 uid="uid://dipfvveanlpv2"]
+
+[ext_resource type="Script" uid="uid://raaw1crj53nb" path="res://addons/agent_play/Godot/AgentPlayRunner.cs" id="1_ta1al"]
+[ext_resource type="Script" uid="uid://c1p7pn6hdf4cw" path="res://Fixture/FixtureAdapter.cs" id="2_yjdij"]
+
+[node name="FixtureRunner" type="Node" unique_id=816830206]
+script = ExtResource("1_ta1al")
+
+[node name="Adapter" type="Node" parent="." unique_id=998974660]
+script = ExtResource("2_yjdij")

@@ -1,0 +1,246 @@
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import {
+  BRIDGE_CLOSE_GRACE_MS,
+  BRIDGE_PREFIX,
+  BRIDGE_READY_TIMEOUT_MS,
+  PROTOCOL_VERSION,
+} from "./protocol.js";
+
+/**
+ * Client for the Godot headless bridge process. Godot runs the adapter's bridge scene and speaks
+ * the line protocol on stdin/stdout: requests are JSON lines with an id and cmd, responses are
+ * `@agent-play {...}` JSON lines; other stdout lines are game logs and kept for error context.
+ */
+export class AgentPlayBridge {
+  constructor(options) {
+    this.projectDir = options.projectDir;
+    this.godotPath = options.godotPath;
+    this.bridgeScene = options.bridgeScene;
+    this.verbose = Boolean(options.verbose);
+    this.child = null;
+    this.ready = null;
+    this.closing = false;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.outputTail = [];
+    this.readyResolve = null;
+    this.readyReject = null;
+    this.readyTimer = null;
+  }
+
+  log(message) {
+    if (this.verbose) {
+      process.stderr.write(`[godot-agent-play] ${message}\n`);
+    }
+  }
+
+  rememberOutput(line) {
+    const trimmed = line.trimEnd();
+    if (!trimmed) {
+      return;
+    }
+    this.outputTail.push(trimmed);
+    if (this.outputTail.length > 40) {
+      this.outputTail.shift();
+    }
+  }
+
+  tailText() {
+    return this.outputTail.length > 0
+      ? `\n--- last bridge output ---\n${this.outputTail.join("\n")}`
+      : "";
+  }
+
+  spawnBridge() {
+    this.closing = false;
+    this.outputTail = [];
+    const child = spawn(
+      this.godotPath,
+      ["--headless", "--path", this.projectDir, this.bridgeScene],
+      {
+        cwd: this.projectDir,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      },
+    );
+    this.child = child;
+    this.ready = new Promise((resolveReady, rejectReady) => {
+      this.readyResolve = resolveReady;
+      this.readyReject = rejectReady;
+    });
+    // Rejections are surfaced through awaited requests; avoid unhandled rejection warnings.
+    this.ready.catch(() => {});
+    this.readyTimer = setTimeout(() => {
+      this.fail(
+        new Error(
+          `Agent play bridge did not become ready within ${BRIDGE_READY_TIMEOUT_MS} ms ` +
+            `(godot: ${this.godotPath}, scene: ${this.bridgeScene}).${this.tailText()}`,
+        ),
+      );
+      this.kill();
+    }, BRIDGE_READY_TIMEOUT_MS);
+
+    const stdout = createInterface({ input: child.stdout });
+    stdout.on("line", (line) => this.handleBridgeLine(line));
+    const stderr = createInterface({ input: child.stderr });
+    stderr.on("line", (line) => this.rememberOutput(line));
+    child.on("error", (error) => {
+      this.fail(new Error(`Failed to start Godot (${this.godotPath}): ${error.message}`));
+    });
+    child.on("exit", (code, signal) => {
+      if (this.child === child) {
+        this.child = null;
+      }
+      clearTimeout(this.readyTimer);
+      if (!this.closing) {
+        this.fail(new Error(`Agent play bridge exited (code=${code}, signal=${signal}).${this.tailText()}`));
+      }
+    });
+  }
+
+  handleBridgeLine(line) {
+    if (!line.startsWith(BRIDGE_PREFIX)) {
+      this.rememberOutput(line);
+      return;
+    }
+    let message;
+    try {
+      message = JSON.parse(line.slice(BRIDGE_PREFIX.length));
+    } catch {
+      this.rememberOutput(line);
+      return;
+    }
+    if (message.ready === true) {
+      if (message.protocolVersion !== PROTOCOL_VERSION) {
+        this.fail(
+          new Error(
+            `Bridge protocolVersion ${message.protocolVersion} does not match server protocol ` +
+              `${PROTOCOL_VERSION}; update godot-agent-play and addons/agent_play together.`,
+          ),
+        );
+        this.kill();
+        return;
+      }
+      clearTimeout(this.readyTimer);
+      this.readyResolve?.();
+      this.readyResolve = null;
+      this.readyReject = null;
+      return;
+    }
+    if (message.ready === false) {
+      this.fail(
+        new Error(`Agent play bridge failed to start: ${message.error ?? "unknown error"}.${this.tailText()}`),
+      );
+      this.kill();
+      return;
+    }
+    if (message.id !== undefined && this.pending.has(message.id)) {
+      const entry = this.pending.get(message.id);
+      this.pending.delete(message.id);
+      clearTimeout(entry.timer);
+      if (message.ok === true) {
+        entry.resolve(message);
+      } else {
+        entry.reject(new Error(message.error ?? "Agent play bridge command failed."));
+      }
+    }
+  }
+
+  fail(error) {
+    clearTimeout(this.readyTimer);
+    const rejectReady = this.readyReject;
+    this.readyResolve = null;
+    this.readyReject = null;
+    if (rejectReady) {
+      rejectReady(error);
+    }
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+    this.pending.clear();
+  }
+
+  kill() {
+    this.closing = true;
+    const child = this.child;
+    this.child = null;
+    if (child && child.exitCode === null) {
+      try {
+        child.kill();
+      } catch {
+        // Process already gone.
+      }
+    }
+  }
+
+  async request(command, params = {}, timeoutMs = 30000) {
+    if (!this.child) {
+      this.spawnBridge();
+    }
+    const ready = this.ready;
+    await ready;
+    const child = this.child;
+    if (!child) {
+      throw new Error("Agent play bridge is not running.");
+    }
+    const id = this.nextId++;
+    const line = JSON.stringify({ id, cmd: command, ...params });
+    this.log(`-> ${line.length > 200 ? `${line.slice(0, 200)}...` : line}`);
+    return await new Promise((resolvePromise, rejectPromise) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        rejectPromise(new Error(`Agent play bridge command '${command}' timed out after ${timeoutMs} ms.`));
+        // A timed-out command would keep running in the bridge; restart it so state stays in sync.
+        this.kill();
+      }, timeoutMs);
+      this.pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer });
+      child.stdin.write(`${line}\n`, (error) => {
+        if (!error) {
+          return;
+        }
+        const entry = this.pending.get(id);
+        if (entry) {
+          this.pending.delete(id);
+          clearTimeout(entry.timer);
+          entry.reject(new Error(`Failed to send '${command}' to the agent play bridge: ${error.message}`));
+        }
+      });
+    });
+  }
+
+  async close() {
+    const child = this.child;
+    this.closing = true;
+    this.child = null;
+    if (!child) {
+      return;
+    }
+    await new Promise((resolveClose) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolveClose();
+        }
+      };
+      child.once("exit", done);
+      try {
+        child.stdin.end();
+      } catch {
+        done();
+        return;
+      }
+      const timer = setTimeout(() => {
+        try {
+          child.kill();
+        } catch {
+          // Process already gone.
+        }
+        done();
+      }, BRIDGE_CLOSE_GRACE_MS);
+      timer.unref?.();
+    });
+  }
+}

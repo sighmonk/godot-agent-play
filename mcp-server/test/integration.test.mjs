@@ -1,0 +1,356 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { after, test } from "node:test";
+import { PACKAGE_ROOT, resolveGodotPath } from "../src/cli.js";
+import { PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION } from "../src/protocol.js";
+
+const tempDirs = [];
+
+after(() => {
+  for (const dir of tempDirs) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function tempDir(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function startMcpClient(args) {
+  const binPath = fileURLToPath(new URL("../bin/godot-agent-play.js", import.meta.url));
+  const child = spawn(process.execPath, [binPath, ...args], {
+    cwd: PACKAGE_ROOT,
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  let buffer = "";
+  let stderr = "";
+  let nextId = 1;
+  const pending = new Map();
+  const exitPromise = new Promise((resolve) => {
+    child.once("exit", (code, signal) => {
+      for (const entry of pending.values()) {
+        entry.reject(new Error(`MCP server exited (code=${code}, signal=${signal}): ${stderr.trim()}`));
+      }
+      pending.clear();
+      resolve({ code, signal });
+    });
+  });
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    buffer += chunk;
+    while (true) {
+      const newline = buffer.indexOf("\n");
+      if (newline < 0) {
+        break;
+      }
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      if (!line) {
+        continue;
+      }
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (message.id !== undefined && pending.has(message.id)) {
+        const entry = pending.get(message.id);
+        pending.delete(message.id);
+        if (message.error) {
+          entry.reject(new Error(`JSON-RPC error ${message.error.code}: ${message.error.message}`));
+        } else {
+          entry.resolve(message.result);
+        }
+      }
+    }
+  });
+
+  function request(method, params = {}) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`, (error) => {
+        if (error) {
+          pending.delete(id);
+          reject(error);
+        }
+      });
+    });
+  }
+
+  function notify(method, params = {}) {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+  }
+
+  async function close() {
+    child.stdin.end();
+    const timer = setTimeout(() => {
+      child.kill();
+    }, 5000);
+    timer.unref?.();
+    await exitPromise;
+    clearTimeout(timer);
+  }
+
+  return { child, request, notify, close, stderr: () => stderr };
+}
+
+async function callTool(client, name, args = {}) {
+  return await client.request("tools/call", { name, arguments: args });
+}
+
+async function okTool(client, name, args = {}) {
+  const result = await callTool(client, name, args);
+  assert.equal(result.isError, undefined, `Unexpected tool error for ${name}: ${JSON.stringify(result)}`);
+  assert.ok(result.structuredContent && typeof result.structuredContent === "object");
+  return result.structuredContent;
+}
+
+async function toolError(client, name, args = {}) {
+  const result = await callTool(client, name, args);
+  assert.equal(result.isError, true, `Expected error for ${name} ${JSON.stringify(args)}`);
+  return result.content[0].text;
+}
+
+test("MCP server drives the fixture adapter through the full tool workflow", { timeout: 180000 }, async () => {
+  const replaysDir = tempDir("gap-replays-");
+  const godotPath = resolveGodotPath();
+  const client = startMcpClient([
+    "--project",
+    PACKAGE_ROOT,
+    "--godot",
+    godotPath,
+    "--bridge-scene",
+    "res://Fixture/FixtureBridge.tscn",
+    "--replays-dir",
+    replaysDir,
+  ]);
+  try {
+    const init = await client.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "godot-agent-play-test", version: "0.1.0" },
+    });
+    assert.equal(init.protocolVersion, "2025-06-18");
+    assert.equal(init.serverInfo.name, SERVER_NAME);
+    assert.equal(init.serverInfo.version, SERVER_VERSION);
+    client.notify("notifications/initialized");
+    assert.deepEqual(await client.request("ping"), {});
+
+    const beforeReset = await toolError(client, "observe");
+    assert.match(beforeReset, /No active run; call reset first\./);
+
+    const listed = await client.request("tools/list");
+    assert.deepEqual(
+      listed.tools.map((tool) => tool.name),
+      ["reset", "observe", "step", "run_until", "list_scenarios", "save_replay", "load_replay"],
+    );
+    const stepTool = listed.tools.find((tool) => tool.name === "step");
+    assert.equal(stepTool.inputSchema.properties.actions.oneOf.length, 2);
+    const runUntilTool = listed.tools.find((tool) => tool.name === "run_until");
+    assert.deepEqual(runUntilTool.inputSchema.properties.policy.enum, ["chase_attack", "idle"]);
+    assert.match(runUntilTool.description, /state \(text: Run state: Running or Paused\.\)/);
+    assert.match(runUntilTool.description, /time \(number: Simulated seconds elapsed while running\.\)/);
+
+    const scenarioResult = await okTool(client, "list_scenarios");
+    assert.deepEqual(
+      scenarioResult.scenarios.map((scenario) => scenario.id),
+      ["idle-2s", "first-kill"],
+    );
+    assert.equal(scenarioResult.scenarios[0].seed, 24301);
+    assert.equal(scenarioResult.scenarios[0].policy, "idle");
+    assert.equal(scenarioResult.scenarios[1].policy, "chase_attack");
+    assert.deepEqual(scenarioResult.scenarios[1].options, { stopDistance: 0.5 });
+
+    const reset = await okTool(client, "reset", { seed: 24301 });
+    assert.equal(reset.seed, 24301);
+    assert.equal(reset.tick, 0);
+    assert.equal(reset.observation.schemaVersion, 1);
+    assert.equal(reset.observation.seed, 24301);
+    assert.equal(reset.observation.tick, 0);
+    assert.equal(reset.observation.state, "Running");
+    assert.equal(reset.observation.timeSeconds, 0);
+    assert.deepEqual(reset.observation.player, { x: 0, z: 0 });
+    assert.deepEqual(reset.observation.enemy, { x: -0.25, z: 3, health: 30 });
+    assert.equal(reset.observation.kills, 0);
+
+    const observe = await okTool(client, "observe");
+    assert.equal(observe.seed, 24301);
+    assert.equal(observe.tick, 0);
+    assert.deepEqual(observe.observation, reset.observation);
+
+    const step = await okTool(client, "step", {
+      actions: { moveZ: 1, attack: false },
+      ticks: 2,
+      trace: true,
+    });
+    assert.equal(step.seed, 24301);
+    assert.equal(step.tick, 2);
+    assert.equal(step.ticks, 2);
+    assert.equal(step.observation.tick, 2);
+    assert.equal(step.observation.player.z, 0.16);
+    assert.ok(Array.isArray(step.observations));
+    assert.equal(step.observations.length, 2);
+    assert.equal(step.observations[0].tick, 1);
+    assert.deepEqual(step.observations[1], step.observation);
+
+    const arrayStep = await okTool(client, "step", {
+      actions: [{ moveZ: 1, attack: false }, { moveX: 1, moveZ: 0, attack: false }],
+    });
+    assert.equal(arrayStep.tick, 4);
+    assert.equal(arrayStep.ticks, 2);
+    assert.equal(arrayStep.observation.player.z, 0.24);
+    assert.equal(arrayStep.observation.player.x, 0.08);
+    assert.equal(arrayStep.observations, undefined);
+
+    const mismatchError = await toolError(client, "step", {
+      actions: [{ moveZ: 1 }, { moveZ: 1 }],
+      ticks: 1,
+    });
+    assert.match(mismatchError, /'ticks' must be omitted or equal the number of actions/);
+    const invalidActionError = await toolError(client, "step", { actions: { bogus: 1 } });
+    assert.match(invalidActionError, /Unknown action field 'bogus'/);
+    const unknownArgumentError = await toolError(client, "step", { actions: { moveZ: 1 }, extra: true });
+    assert.match(unknownArgumentError, /Unknown argument 'extra' for tool 'step'/);
+
+    const pausedReset = await okTool(client, "reset", { seed: 7 });
+    assert.equal(pausedReset.tick, 0);
+    const pauseStep = await okTool(client, "step", { actions: { pause: true } });
+    assert.equal(pauseStep.observation.state, "Paused");
+    assert.equal(pauseStep.observation.timeSeconds, 0);
+    assert.equal(pauseStep.observation.tick, 1);
+    const resumeStep = await okTool(client, "step", { actions: { pause: true } });
+    assert.equal(resumeStep.observation.state, "Running");
+    assert.equal(resumeStep.observation.tick, 2);
+    assert.equal(resumeStep.observation.timeSeconds, 0.016667);
+
+    const idleScenario = scenarioResult.scenarios[0];
+    await okTool(client, "reset", { seed: idleScenario.seed });
+    const idleRun = await okTool(client, "run_until", {
+      condition: idleScenario.condition,
+      policy: idleScenario.policy,
+      timeoutMs: idleScenario.timeoutMs,
+    });
+    assert.equal(idleRun.reached, true);
+    assert.equal(idleRun.outcome, "condition");
+    assert.equal(idleRun.policy, "idle");
+    assert.equal(idleRun.ticksRun, 120);
+    assert.equal(idleRun.tick, 120);
+    assert.equal(idleRun.observation.timeSeconds, 2);
+    assert.equal(idleRun.observation.kills, 0);
+
+    await okTool(client, "reset", { seed: 24301 });
+    const killRun = await okTool(client, "run_until", {
+      condition: 'kills >= 1 or state != "Running"',
+      options: { stopDistance: 0.5 },
+      timeoutMs: 5000,
+      trace: true,
+    });
+    assert.equal(killRun.reached, true);
+    assert.equal(killRun.outcome, "condition");
+    assert.equal(killRun.policy, "chase_attack");
+    assert.ok(killRun.ticksRun > 0 && killRun.ticksRun < 120);
+    assert.equal(killRun.tick, killRun.ticksRun);
+    assert.ok(killRun.observation.kills >= 1);
+    assert.equal(killRun.observation.timeSeconds, Math.round((killRun.ticksRun / 60) * 1e6) / 1e6);
+    assert.ok(Array.isArray(killRun.observations));
+    assert.equal(killRun.observations.length, killRun.ticksRun);
+    assert.deepEqual(killRun.observations.at(-1), killRun.observation);
+
+    const invalidConditionError = await toolError(client, "run_until", {
+      condition: "missingMetric > 1",
+      timeoutMs: 1000,
+    });
+    assert.match(invalidConditionError, /Invalid condition: Unknown metric 'missingMetric'/);
+    const unknownPolicyError = await toolError(client, "run_until", {
+      condition: "kills >= 1",
+      policy: "does-not-exist",
+      timeoutMs: 1000,
+    });
+    assert.match(unknownPolicyError, /Unknown policy 'does-not-exist'/);
+    const invalidOptionsError = await toolError(client, "run_until", {
+      condition: "kills >= 1",
+      options: [],
+      timeoutMs: 1000,
+    });
+    assert.match(invalidOptionsError, /'options' must be a JSON object\./);
+    const invalidTimeoutError = await toolError(client, "run_until", {
+      condition: "kills >= 1",
+      timeoutMs: 50,
+    });
+    assert.match(invalidTimeoutError, /'timeoutMs' must be an integer between 100 and 60000\./);
+
+    await okTool(client, "reset", { seed: 24301 });
+    const partialRun = await okTool(client, "run_until", {
+      condition: "time >= 0.25",
+      options: { stopDistance: 0.5 },
+      timeoutMs: 5000,
+    });
+    assert.equal(partialRun.reached, true);
+    const saved = await okTool(client, "save_replay", { name: "partial-run" });
+    assert.equal(saved.seed, 24301);
+    assert.equal(saved.ticks, partialRun.ticksRun);
+    assert.equal(saved.observations, partialRun.ticksRun + 1);
+    const savedPath = join(replaysDir, "partial-run.json");
+    assert.ok(existsSync(savedPath));
+    const savedFile = JSON.parse(readFileSync(savedPath, "utf8"));
+    assert.equal(savedFile.schemaVersion, 1);
+    assert.equal(savedFile.seed, 24301);
+    assert.equal(savedFile.ticks, saved.ticks);
+    assert.equal(savedFile.inputs.length, saved.ticks);
+    assert.equal(savedFile.observations.length, saved.ticks + 1);
+
+    const loaded = await okTool(client, "load_replay", { name: "partial-run" });
+    assert.equal(loaded.matches, true);
+    assert.equal(loaded.firstDifference, null);
+    assert.equal(loaded.seed, 24301);
+    assert.equal(loaded.ticks, saved.ticks);
+    assert.equal(loaded.observations, saved.observations);
+    assert.equal(loaded.observation.tick, saved.ticks);
+
+    await okTool(client, "reset", { seed: 24301 });
+    const killPartial = await okTool(client, "run_until", {
+      condition: "kills >= 1",
+      timeoutMs: 5000,
+    });
+    assert.equal(killPartial.reached, true);
+    const savedKill = await okTool(client, "save_replay", { name: "kill-run" });
+    assert.ok(savedKill.ticks >= killPartial.ticksRun);
+    const reloaded = await okTool(client, "load_replay", { name: "kill-run" });
+    assert.equal(reloaded.matches, true);
+
+    const killPath = join(replaysDir, "kill-run.json");
+    const tampered = JSON.parse(readFileSync(killPath, "utf8"));
+    tampered.observations[0] = { tampered: true };
+    writeFileSync(join(replaysDir, "tampered.json"), JSON.stringify(tampered));
+    const tamperedLoad = await okTool(client, "load_replay", { name: "tampered" });
+    assert.equal(tamperedLoad.matches, false);
+    assert.equal(tamperedLoad.firstDifference.tick, 0);
+    assert.match(tamperedLoad.firstDifference.expected, /"tampered":true/);
+    assert.match(tamperedLoad.firstDifference.actual, /"seed":24301/);
+
+    const invalidNameError = await toolError(client, "save_replay", { name: "../escape" });
+    assert.match(invalidNameError, /'name' must match/);
+    const missingReplayError = await toolError(client, "load_replay", { name: "does-not-exist" });
+    assert.match(missingReplayError, /Replay not found:/);
+    const unknownToolError = await toolError(client, "does_not_exist");
+    assert.match(unknownToolError, /Unknown tool: does_not_exist/);
+
+    const stdErr = client.stderr();
+    assert.equal(stdErr, "");
+  } finally {
+    await client.close();
+  }
+});

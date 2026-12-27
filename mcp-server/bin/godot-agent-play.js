@@ -1,0 +1,70 @@
+#!/usr/bin/env node
+import { createInterface } from "node:readline";
+import {
+  CliError,
+  formatInstallInstructions,
+  installAddon,
+  parseCliArgs,
+  usage,
+} from "../src/cli.js";
+import { SERVER_VERSION } from "../src/protocol.js";
+import { createAgentPlayServer } from "../src/server.js";
+
+async function main() {
+  let parsed;
+  try {
+    parsed = parseCliArgs(process.argv.slice(2));
+  } catch (error) {
+    if (error instanceof CliError) {
+      process.stderr.write(`${error.message}\n\n${usage()}`);
+      process.exit(1);
+    }
+    throw error;
+  }
+
+  if (parsed.command === "help") {
+    process.stdout.write(usage());
+    return;
+  }
+  if (parsed.command === "version") {
+    process.stdout.write(`${SERVER_VERSION}\n`);
+    return;
+  }
+  if (parsed.command === "install-addon") {
+    try {
+      const result = installAddon(parsed);
+      process.stdout.write(formatInstallInstructions(result));
+    } catch (error) {
+      if (error instanceof CliError) {
+        process.stderr.write(`${error.message}\n`);
+        process.exit(1);
+      }
+      throw error;
+    }
+    return;
+  }
+
+  const server = createAgentPlayServer(parsed);
+  const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  input.on("line", (line) => {
+    if (line.trim().length > 0) {
+      void server.handleLine(line);
+    }
+  });
+  input.on("close", () => {
+    void server.shutdown().finally(() => process.exit(0));
+  });
+  process.on("SIGINT", () => {
+    void server.shutdown().finally(() => process.exit(0));
+  });
+  process.on("SIGTERM", () => {
+    void server.shutdown().finally(() => process.exit(0));
+  });
+}
+
+main().catch((error) => {
+  process.stderr.write(
+    `[godot-agent-play] fatal: ${error instanceof Error ? error.stack : error}\n`,
+  );
+  process.exit(1);
+});
