@@ -75,6 +75,23 @@ test("cli parses server options, env defaults and help", () => {
   assert.equal(defaults.godotPath, "godot-env");
   assert.equal(defaults.bridgeScene, "res://Default.tscn");
   assert.equal(defaults.replaysDir, join(cwd, ".agent-play", "replays"));
+  assert.deepEqual(defaults.godotArgs, []);
+
+  const withGodotArgs = parseCliArgs(
+    [
+      "--project",
+      "game",
+      "--bridge-scene",
+      "res://Bridge.tscn",
+      "--godot-arg=--fixed-fps",
+      "--godot-arg",
+      "60",
+      "--verbose",
+    ],
+    { cwd, env: {} },
+  );
+  assert.deepEqual(withGodotArgs.godotArgs, ["--fixed-fps", "60"]);
+  assert.equal(withGodotArgs.verbose, true);
 
   assert.deepEqual(parseCliArgs(["--help"], { cwd, env: {} }), { command: "help" });
   assert.deepEqual(parseCliArgs(["--version"], { cwd, env: {} }), { command: "version" });
@@ -94,6 +111,12 @@ test("cli rejects missing bridge scene and invalid install invocation", () => {
     () => parseCliArgs(["--project"], { cwd, env: {} }),
     (error) => error instanceof CliError && /requires a value/.test(error.message),
   );
+  for (const invalid of [["--godot-arg"], ["--godot-arg="]]) {
+    assert.throws(
+      () => parseCliArgs([...invalid], { cwd, env: { AGENT_PLAY_BRIDGE_SCENE: "res://B.tscn" } }),
+      (error) => error instanceof CliError && /--godot-arg requires a value/.test(error.message),
+    );
+  }
   assert.throws(
     () => parseCliArgs(["install-addon"], { cwd, env: {} }),
     (error) => error instanceof CliError && /requires a Godot project/.test(error.message),
@@ -118,6 +141,9 @@ test("cli parses the config command for every supported client", () => {
         "/opt/godot",
         "--replays-dir",
         "replays",
+        "--godot-arg=--fixed-fps",
+        "--godot-arg",
+        "60",
         "--node",
         "node",
       ],
@@ -129,6 +155,7 @@ test("cli parses the config command for every supported client", () => {
     assert.equal(parsed.bridgeScene, "res://Bridge.tscn");
     assert.equal(parsed.godotPath, "/opt/godot");
     assert.equal(parsed.replaysDir, join(cwd, "replays"));
+    assert.deepEqual(parsed.godotArgs, ["--fixed-fps", "60"]);
     assert.equal(parsed.nodePath, "node");
   }
 
@@ -142,6 +169,7 @@ test("cli parses the config command for every supported client", () => {
   assert.equal(fromEnv.bridgeScene, "res://EnvBridge.tscn");
   assert.equal(fromEnv.godotPath, "");
   assert.equal(fromEnv.replaysDir, "");
+  assert.deepEqual(fromEnv.godotArgs, []);
   assert.equal(fromEnv.nodePath, "custom-node");
 
   assert.deepEqual(parseCliArgs(["config", "--help"], { cwd, env: {} }), { command: "help" });
@@ -168,6 +196,13 @@ test("cli parses the config command for every supported client", () => {
   assert.throws(
     () => parseCliArgs(["config", "--client"], { cwd, env: {} }),
     (error) => error instanceof CliError && /requires a value/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["config", "--client", "copilot", "--bridge-scene", "res://B.tscn", "--godot-arg"], {
+      cwd,
+      env: {},
+    }),
+    (error) => error instanceof CliError && /--godot-arg requires a value/.test(error.message),
   );
 });
 
@@ -236,6 +271,26 @@ test("client configs serialize the right schema and escape Windows paths", () =>
     "res://Bridge.tscn",
   ]);
   assert.equal(server.type, undefined);
+
+  const withGodotArgs = buildClientConfig({
+    client: "cursor",
+    projectDir: "/games/demo",
+    bridgeScene: "res://Bridge.tscn",
+    godotArgs: ["--fixed-fps", "60"],
+    nodePath: "node",
+  });
+  const withGodotArgsServer = JSON.parse(withGodotArgs.text).mcpServers[SERVER_KEY];
+  assert.deepEqual(withGodotArgsServer.args, [
+    CLI_PATH,
+    "--project",
+    "/games/demo",
+    "--bridge-scene",
+    "res://Bridge.tscn",
+    "--godot-arg",
+    "--fixed-fps",
+    "--godot-arg",
+    "60",
+  ]);
 });
 
 test("config command prints the client config to stdout and the target hint to stderr", () => {

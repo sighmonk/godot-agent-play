@@ -39,6 +39,7 @@ existing JSON/TOML file.
 | `--bridge-scene <res://...>` | Bridge scene path; required unless `AGENT_PLAY_BRIDGE_SCENE` is set. |
 | `--godot <path>` | Adds `--godot <path>` to the generated args (use when the client cannot see Godot). |
 | `--replays-dir <dir>` | Adds `--replays-dir <dir>` to the generated args (default is `<project>/.agent-play/replays`). |
+| `--godot-arg <arg>` | Repeatable; adds `--godot-arg <arg>` to the generated args (for example `--godot-arg=--fixed-fps --godot-arg=60` for a fixed process step). |
 | `--node <path>` | Node executable written to the config (default: the absolute path of the Node running the command). |
 
 The default `--node` is the absolute path of the Node executable that runs the command, so desktop

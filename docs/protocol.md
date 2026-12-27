@@ -9,8 +9,11 @@ the README.
 The MCP server spawns:
 
 ```text
-<godot> --headless --path <project-dir> <bridge-scene>
+<godot> --headless --path <project-dir> [extra Godot args] <bridge-scene>
 ```
+
+Extra Godot arguments come from repeatable `--godot-arg <arg>` server options and are inserted
+verbatim before the bridge scene.
 
 The bridge scene's `AgentPlayBridge` reads one JSON command per stdin line and writes one response
 per stdout line prefixed with `@agent-play ` (a single space after the prefix). Other stdout lines
