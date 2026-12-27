@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, test } from "node:test";
 import { PACKAGE_ROOT, resolveGodotPath } from "../src/cli.js";
+import { buildClientConfig, CLI_PATH, CLIENT_NAMES, SERVER_KEY } from "../src/clients.js";
 import { PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION } from "../src/protocol.js";
 
 const tempDirs = [];
@@ -24,8 +25,12 @@ function tempDir(prefix) {
 
 function startMcpClient(args) {
   const binPath = fileURLToPath(new URL("../bin/godot-agent-play.js", import.meta.url));
-  const child = spawn(process.execPath, [binPath, ...args], {
-    cwd: PACKAGE_ROOT,
+  return startMcpProcess(process.execPath, [binPath, ...args], PACKAGE_ROOT);
+}
+
+function startMcpProcess(command, commandArgs, cwd) {
+  const child = spawn(command, commandArgs, {
+    cwd,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
@@ -352,5 +357,77 @@ test("MCP server drives the fixture adapter through the full tool workflow", { t
     assert.equal(stdErr, "");
   } finally {
     await client.close();
+  }
+});
+
+function parseCodexToml(text) {
+  const lines = text.split("\n");
+  assert.equal(lines[0], "[mcp_servers.godot-agent-play]");
+  const commandMatch = /^command = (".*")$/.exec(lines[1]);
+  assert.ok(commandMatch, `Unexpected Codex command line: ${lines[1]}`);
+  assert.equal(lines[2], "args = [");
+  const closing = lines.lastIndexOf("]");
+  assert.equal(lines[closing + 1], "");
+  const args = lines.slice(3, closing).map((line) => {
+    const value = line.endsWith(",") ? line.slice(0, -1) : line;
+    return JSON.parse(value.trim());
+  });
+  return { command: JSON.parse(commandMatch[1]), args };
+}
+
+function parseClientConfig(client, text) {
+  if (client === "codex") {
+    return parseCodexToml(text);
+  }
+  const parsed = JSON.parse(text);
+  const key = client === "vscode" ? "servers" : "mcpServers";
+  return parsed[key][SERVER_KEY];
+}
+
+test("documented MCP client configs start the server and list seven tools", { timeout: 180000 }, async () => {
+  const toolNames = [
+    "reset",
+    "observe",
+    "step",
+    "run_until",
+    "list_scenarios",
+    "save_replay",
+    "load_replay",
+  ];
+  const bridgeScene = "res://Fixture/FixtureBridge.tscn";
+  const expectedArgs = [CLI_PATH, "--project", PACKAGE_ROOT, "--bridge-scene", bridgeScene];
+  const configs = new Map();
+  for (const client of CLIENT_NAMES) {
+    const config = buildClientConfig({
+      client,
+      projectDir: PACKAGE_ROOT,
+      bridgeScene,
+      nodePath: process.execPath,
+    });
+    const server = parseClientConfig(client, config.text);
+    assert.equal(server.command, process.execPath);
+    assert.deepEqual(server.args, expectedArgs);
+    configs.set(client, server);
+  }
+
+  for (const client of ["copilot", "codex"]) {
+    const server = configs.get(client);
+    const mcpClient = startMcpProcess(server.command, server.args, tempDir("gap-config-cwd-"));
+    try {
+      await mcpClient.request("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "godot-agent-play-config-test", version: "0.1.0" },
+      });
+      mcpClient.notify("notifications/initialized");
+      const listed = await mcpClient.request("tools/list");
+      assert.deepEqual(
+        listed.tools.map((tool) => tool.name),
+        toolNames,
+      );
+      assert.equal(mcpClient.stderr(), "");
+    } finally {
+      await mcpClient.close();
+    }
   }
 });

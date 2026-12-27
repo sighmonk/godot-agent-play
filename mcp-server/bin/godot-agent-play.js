@@ -7,6 +7,7 @@ import {
   parseCliArgs,
   usage,
 } from "../src/cli.js";
+import { buildClientConfig } from "../src/clients.js";
 import { SERVER_VERSION } from "../src/protocol.js";
 import { createAgentPlayServer } from "../src/server.js";
 
@@ -28,6 +29,12 @@ async function main() {
   }
   if (parsed.command === "version") {
     process.stdout.write(`${SERVER_VERSION}\n`);
+    return;
+  }
+  if (parsed.command === "config") {
+    const config = buildClientConfig(parsed);
+    process.stdout.write(config.text);
+    process.stderr.write(`${config.hint}\n`);
     return;
   }
   if (parsed.command === "install-addon") {
