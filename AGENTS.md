@@ -16,8 +16,11 @@ reference fixture (`Fixture/`).
   real results; state which checks could not run and why.
 - **Godot-owned files:** never edit `*.tscn`, `*.tres`, `project.godot`, `*.import`, `*.cfg` or
   `.godot/` by hand; use the Godot editor.
-- **Versioning:** keep `protocolVersion` and replay `schemaVersion` compatible; update the runtime,
-  MCP server, tests and [docs/protocol.md](docs/protocol.md) together.
+- **Versioning:** package releases follow SemVer (`package.json` and `SERVER_VERSION` in
+  `mcp-server/src/protocol.js` stay in sync, `CHANGELOG.md` holds release notes); keep
+  `protocolVersion` and replay `schemaVersion` compatible; update the runtime, MCP server, tests and
+  [docs/protocol.md](docs/protocol.md) together. Release steps and the version bump checklist are in
+  [docs/development.md](docs/development.md#releases-and-versioning).
 - **Dependencies:** `mcp-server` stays dependency-free (Node built-ins and `node:test` only); ask
   before adding dependencies.
 - **Local files:** never commit `.env`, `.agent-play/`, `.godot/`, `.mcp/`, `.mcp.json`, `.vscode/`,

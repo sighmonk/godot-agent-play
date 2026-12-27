@@ -185,13 +185,48 @@ stalls cannot make a run unbounded.
 
 ## Versioning
 
-- **`protocolVersion`** is shared by the bridge ready handshake, the manifest and the MCP server.
-  The bridge and MCP server both reject a mismatch instead of guessing. Bump it for breaking
-  changes to the line protocol, manifest fields, condition grammar or replay envelope semantics.
-- **`observationSchemaVersion`** belongs to the adapter: bump it whenever observation fields change
-  and update scenario/condition expectations with it.
-- **Replay `schemaVersion`** versions the replay envelope. `agent_play_replay_format.gd` rejects
-  versions other than `1`.
-- **MCP server version** is reported in `initialize.serverInfo.version` and printed by `--version`.
-- Update `addons/agent_play` and the MCP server together; they are released from the same
-  repository and tested against each other.
+Two independent version axes are in use:
+
+- **Package version** (`MAJOR.MINOR.PATCH` in `package.json` and `SERVER_VERSION` in
+  `mcp-server/src/protocol.js`, kept in sync) follows SemVer and identifies the release you pin from
+  GitHub Releases. `godot-agent-play --version` and MCP `initialize.serverInfo.version` report it
+  without the tag's `v` prefix.
+- **Compatibility versions** are integers owned by the contract:
+  - **`protocolVersion`** is shared by the bridge ready handshake, the manifest and the MCP server.
+    The bridge and MCP server both reject a mismatch instead of guessing. Bump it for breaking
+    changes to the line protocol, manifest fields, condition grammar or replay envelope semantics.
+  - **`observationSchemaVersion`** belongs to the adapter: bump it whenever observation fields change
+    and update scenario/condition expectations with it.
+  - **Replay `schemaVersion`** versions the replay envelope. `agent_play_replay_format.gd` rejects
+    versions other than `1`.
+
+Package SemVer policy:
+
+| Change | Package bump |
+| --- | --- |
+| Breaking change to the public contract: CLI flags or commands, MCP tool names/schemas, bridge line protocol, adapter contract, replay envelope, or dropping a supported Godot/Node.js version | **MAJOR** (`X`, or `Y` while `0.y.z`) |
+| Backwards-compatible feature: new optional manifest field, MCP tool, CLI option, policy/scenario feature, or a newly supported Godot/Node.js version | **MINOR** (`Y`, or `Z` while `0.y.z`) |
+| Backwards-compatible bug fix, docs, packaging, performance or internal refactor | **PATCH** (`Z`) |
+
+While the major version is `0` (`0.y.z`), the project follows SemVer's pre-1.0 convention: breaking
+changes bump the minor version, while backwards-compatible features and fixes bump the patch version.
+Pre-release tags use `-rc.N`, `-beta.N` and similar suffixes, for example `v0.2.0-rc.1`.
+
+Package and compatibility versions move together only when a change actually breaks the
+corresponding contract:
+
+- A breaking protocol or replay-envelope change bumps the package major version (or minor while
+  `0.y.z`) **and** the matching integer (`protocolVersion` and/or replay `schemaVersion`), and updates
+  the runtime, MCP server, tests and this document in the same release.
+- A backwards-compatible change bumps only the package minor/patch version; `protocolVersion` and
+  replay `schemaVersion` stay unchanged.
+- `observationSchemaVersion` is owned by each game's adapter and does not change with the package
+  version unless that adapter's observations change.
+- `protocolVersion`, replay `schemaVersion` and `observationSchemaVersion` are not package versions;
+  do not derive one from the other. Release tags (`vX.Y.Z`) are checked against `package.json`,
+  `SERVER_VERSION` and `CHANGELOG.md` with
+  `node mcp-server/scripts/release.mjs check --tag vX.Y.Z`.
+
+Update `addons/agent_play` and the MCP server together; they are released from the same repository and
+tested against each other. The release checklist and steps for cutting a release are in
+[development.md](development.md#releases-and-versioning).

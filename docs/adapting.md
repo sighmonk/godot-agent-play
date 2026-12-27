@@ -174,11 +174,12 @@ The default no-addon runtime always uses the same repository revision as the MCP
 no version skew to manage. If you choose addon mode, pick one distribution method so the addon
 version stays pinned:
 
-- **Installer copy:** copy the addon from a checked-out release of this repository with
-  `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or `godot-agent-play
-  install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an existing copy.
-  Commit the resulting `addons/agent_play/` in your game repository or track it through your
-  dependency mechanism.
+- **Installer copy:** copy the addon from a pinned release artifact or checked-out release of this
+  repository with `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or
+  `godot-agent-play install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an
+  existing copy. Commit the resulting `addons/agent_play/` in your game repository or track it
+  through your dependency mechanism. Download and pinned update commands for tagged releases are in
+  [development.md](development.md#releases-and-versioning).
 - **Submodule/subtree:** add this repository as a git submodule or vendor copy at a pinned
   tag/commit and expose `addons/agent_play` in your project; update the pin deliberately and re-run
   the bridge checks.
