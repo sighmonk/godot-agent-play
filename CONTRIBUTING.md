@@ -1,8 +1,8 @@
 # Contributing to godot-agent-play
 
 Thanks for helping improve `godot-agent-play`! Bug reports, documentation fixes, tests and focused
-features are all welcome. AI coding agents should also read [AGENTS.md](AGENTS.md); it is the source
-of truth for the stack, invariants and verification commands.
+features are all welcome. AI coding agents should start with [AGENTS.md](AGENTS.md) and the detailed
+stack, invariants and verification reference in [docs/development.md](docs/development.md).
 
 ## Code of conduct
 
@@ -55,7 +55,7 @@ CI (`.github/workflows/ci.yml`) runs all of the above in the required `Build & T
 4.8.0 standard, Node 22) and repeats them in the `Compatibility` matrix: Godot 4.8.0 standard with
 Node 24, Godot 4.8.0 .NET with Node 22, and Godot 4.3.0 standard with Node 22 and 24. Godot 4.2 and
 older, and Godot 3.x, are unsupported; see the compatibility table in
-[README.md](README.md#compatibility).
+[docs/adapting.md](docs/adapting.md#supported-godot-versions).
 
 ## Project layout
 
