@@ -259,6 +259,13 @@ func _verify_audit_engine_timing() -> void:
 		_has_warning_code(timing_harness.audit_warnings, "fixed_fps_mismatch"),
 		"fixed fps mismatch audit warns: " + str(timing_harness.audit_warnings)
 	)
+	OS.set_environment("AGENT_PLAY_FIXED_FPS", "0")
+	timing_harness.audit_adapter()
+	OS.set_environment("AGENT_PLAY_FIXED_FPS", previous_fixed_fps)
+	check(
+		_has_warning_code(timing_harness.audit_warnings, "fixed_fps_invalid"),
+		"invalid fixed fps audit warns: " + str(timing_harness.audit_warnings)
+	)
 	root.remove_child(timing_harness)
 	timing_harness.queue_free()
 

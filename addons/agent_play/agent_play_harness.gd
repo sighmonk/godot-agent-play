@@ -309,7 +309,7 @@ func _audit_engine_timing() -> void:
 			"fixed_fps_ignored",
 			"Found --fixed-fps after '--'; Godot ignores engine flags in user arguments. Pass it as a server --godot-arg before the launcher."
 		)
-	elif bool(_parse_fixed_fps_args(OS.get_cmdline_args())["found"]):
+	elif _invalid_fixed_fps_setting():
 		_add_audit_warning(
 			"fixed_fps_invalid",
 			"Configured fixed FPS is not a positive integer; pass --fixed-fps <fps> matching physics ticks per second (%d)." % Engine.physics_ticks_per_second
@@ -399,6 +399,15 @@ func _fixed_fps_value() -> int:
 		return 0
 	var value = parsed["value"]
 	return int(value)
+
+func _invalid_fixed_fps_setting() -> bool:
+	var env_value := OS.get_environment("AGENT_PLAY_FIXED_FPS").strip_edges()
+	if env_value != "" and (not _is_integer_text(env_value) or int(env_value) <= 0):
+		return true
+	var parsed := _parse_fixed_fps_args(OS.get_cmdline_args())
+	if bool(parsed["found"]) and int(parsed["value"]) <= 0:
+		return true
+	return false
 
 func _parse_fixed_fps_args(args: PackedStringArray) -> Dictionary:
 	var index := 0
