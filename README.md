@@ -149,14 +149,24 @@ replay format and versioning.
 
    The command also supports `--force` to replace an existing copy.
 
-2. Implement `IAgentPlayAdapter` in a game-owned node and author a bridge scene in the Godot editor:
-   a root node with `res://addons/agent_play/Godot/AgentPlayBridge.cs` and a child adapter node. See
-   [docs/adapting.md](docs/adapting.md).
-3. Build the project and point the MCP server at the bridge scene (use the generated configs in
+2. Generate a compiling adapter skeleton and editor steps:
+
+   ```powershell
+   node mcp-server/bin/godot-agent-play.js init-adapter C:\path\to\your\game --name MyGameAdapter
+   ```
+
+   This writes `AgentPlay/MyGameAdapter*.cs` with TODOs, a manifest, canonical action helpers and
+   `AgentPlay/README.md`. Replace the TODOs with your own game rules and keep the manifest in sync.
+   See [docs/adapting.md](docs/adapting.md#scaffolding-an-adapter) and the
+   [`ai-director-demo` walkthrough](docs/adapting.md#adapting-a-real-game-ai-director-demo-walkthrough).
+3. Author a bridge scene in the Godot editor: a root node with
+   `res://addons/agent_play/Godot/AgentPlayBridge.cs` and a child adapter node, saved as
+   `res://AgentPlay/Bridge.tscn` (the generated `AgentPlay/README.md` has the exact steps). Build the
+   project and point the MCP server at the bridge scene (use the generated configs in
    [docs/clients.md](docs/clients.md) for your MCP client).
-4. Keep the tooling out of exported games: exclude `addons/agent_play/*`, your bridge scene and
-   adapter scripts in export presets, and add the export-only compile exclusion shown in
-   [docs/adapting.md](docs/adapting.md#keeping-tooling-out-of-exports).
+4. Keep the tooling out of exported games: exclude `addons/agent_play/*`, `AgentPlay/*`, your
+   bridge scene and adapter scripts in export presets, and add the export-only compile exclusion
+   shown in [docs/adapting.md](docs/adapting.md#keeping-tooling-out-of-exports).
 
 ## Determinism
 

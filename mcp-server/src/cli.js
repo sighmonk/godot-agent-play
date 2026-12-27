@@ -2,6 +2,7 @@ import { cpSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { CLIENT_NAMES, PACKAGE_ROOT, resolveClientName } from "./clients.js";
 import { SERVER_NAME, SERVER_VERSION } from "./protocol.js";
+import { DEFAULT_ADAPTER_NAME } from "./scaffold.js";
 
 const DEFAULT_GODOT_WINDOWS = "C:\\Godot\\4.8.0mono\\Godot_v4.8-stable_mono_win64_console.exe";
 
@@ -16,6 +17,7 @@ export function usage() {
     "Usage:",
     "  godot-agent-play [options]                 Run the MCP stdio server",
     "  godot-agent-play config --client <name> [--project <dir>] [--bridge-scene <path>]",
+    "  godot-agent-play init-adapter <project> [--name <ClassName>] [--force]",
     "  godot-agent-play install-addon <project> [--force]",
     "  godot-agent-play --help | --version",
     "",
@@ -74,10 +76,43 @@ export function parseCliArgs(argv, options = {}) {
   if (first === "install-addon") {
     return parseInstallArgs(argv.slice(1), { cwd });
   }
+  if (first === "init-adapter") {
+    return parseInitAdapterArgs(argv.slice(1), { cwd });
+  }
   if (first === "config") {
     return parseConfigArgs(argv.slice(1), { cwd, env, ...options });
   }
   return parseServeArgs(argv, { cwd, env, ...options });
+}
+
+function parseInitAdapterArgs(argv, { cwd }) {
+  let projectDir = "";
+  let name = DEFAULT_ADAPTER_NAME;
+  let force = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--force") {
+      force = true;
+    } else if (arg === "--help" || arg === "-h") {
+      return { command: "help" };
+    } else if (arg === "--name" || arg.startsWith("--name=")) {
+      const value = arg.startsWith("--name=") ? arg.slice("--name=".length) : argv[++i];
+      if (value === undefined || value.length === 0 || value.startsWith("--")) {
+        throw new CliError("Option --name requires a C# class name.");
+      }
+      name = value;
+    } else if (arg.startsWith("-")) {
+      throw new CliError(`Unknown init-adapter option: ${arg}`);
+    } else if (!projectDir) {
+      projectDir = arg;
+    } else {
+      throw new CliError(`Unexpected argument: ${arg}`);
+    }
+  }
+  if (!projectDir) {
+    throw new CliError("init-adapter requires a Godot project directory.");
+  }
+  return { command: "init-adapter", projectDir: resolve(cwd, projectDir), name, force };
 }
 
 function parseConfigArgs(argv, options) {
