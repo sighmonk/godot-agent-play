@@ -185,7 +185,7 @@ func _run_policy(manifest, argument_values: Dictionary, adapter, harness) -> voi
 		if typeof(action_json) != TYPE_STRING or str(action_json).strip_edges() == "":
 			_fail("Action JSON must not be empty.")
 			return
-		var next_observation = await harness.step_actions([str(action_json)])
+		var next_observation = await harness.step_action(str(action_json))
 		if next_observation == null:
 			_fail(harness.last_error)
 			return
@@ -264,7 +264,8 @@ func _is_digits(text: String) -> bool:
 	return true
 
 func _print_observation(observation) -> void:
-	print("OBS " + str(observation["json"]))
+	var observation_json: String = str(observation["json"])
+	print("OBS " + observation_json)
 
 func _fail(message: String) -> void:
 	print("FAIL " + message)

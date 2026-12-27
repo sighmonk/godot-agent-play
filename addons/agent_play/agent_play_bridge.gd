@@ -44,6 +44,14 @@ var _configured_adapter = null
 var _harness = null
 var _applied_inputs: Array = []
 var _replay_metadata: Dictionary = {}
+var _manifest_json := ""
+var _manifest_scenarios_json := ""
+var _request_parser := JSON.new()
+var _has_cached_action := false
+var _cached_action_input := ""
+var _cached_action_ok := false
+var _cached_action_value := ""
+var _cached_action_error := ""
 var _stdin_thread: Thread = null
 var _stdin_mutex := Mutex.new()
 var _stdin_queue: Array = []
@@ -111,11 +119,13 @@ func _initialize_bridge() -> String:
 	var manifest_error: String = _manifest.from_dictionary(adapter.get_manifest())
 	if manifest_error != "":
 		return manifest_error
+	_manifest_json = _manifest.to_json()
+	_manifest_scenarios_json = _manifest.scenarios_json()
 	_replay_metadata = {
 		"adapter": _manifest.name,
 		"protocolVersion": _manifest.protocol_version,
 		"observationSchemaVersion": _manifest.observation_schema_version,
-		"manifestHash": _manifest.to_json().sha256_text(),
+		"manifestHash": _manifest_json.sha256_text(),
 		"godotVersion": _engine_version(),
 	}
 	var harness = _harness_script.new()
@@ -232,14 +242,19 @@ func _read_stdin_loop() -> void:
 			if completed != "":
 				_push_stdin_line(completed)
 			continue
-		var trimmed := pending.strip_edges()
-		if trimmed.begins_with("{"):
+		var last_code := pending.unicode_at(pending.length() - 1)
+		var may_be_complete := last_code == 125 or last_code == 32 or last_code == 9 or last_code == 10 or last_code == 13
+		if may_be_complete:
 			# Old/new engines can deliver a complete JSON object without its newline (or end a
 			# full buffer exactly on the object); queue it now instead of waiting for more input.
-			var parser := JSON.new()
-			if parser.parse(trimmed) == OK and typeof(parser.data) == TYPE_DICTIONARY:
-				_push_stdin_line(trimmed)
-				pending = ""
+			# Only attempt parsing when the pending text can end an object so oversized replay
+			# requests are not re-parsed on every chunk.
+			var trimmed := pending.strip_edges()
+			if trimmed.begins_with("{"):
+				var parser := JSON.new()
+				if parser.parse(trimmed) == OK and typeof(parser.data) == TYPE_DICTIONARY:
+					_push_stdin_line(trimmed)
+					pending = ""
 
 func _push_stdin_line(line) -> void:
 	_stdin_mutex.lock()
@@ -264,11 +279,10 @@ func _handle_line(line: String) -> void:
 	_busy = false
 
 func _process_line(line: String) -> void:
-	var parser := JSON.new()
-	if parser.parse(line) != OK:
-		_write_error("null", "Invalid JSON: " + parser.get_error_message())
+	if _request_parser.parse(line) != OK:
+		_write_error("null", "Invalid JSON: " + _request_parser.get_error_message())
 		return
-	var root = parser.data
+	var root = _request_parser.data
 	if typeof(root) != TYPE_DICTIONARY:
 		_write_error("null", "Request must be a JSON object.")
 		return
@@ -295,9 +309,9 @@ func _fail(message: String) -> Dictionary:
 func _execute(command: String, request: Dictionary) -> Dictionary:
 	match command:
 		"manifest":
-			return _ok("\"manifest\":" + _manifest.to_json())
+			return _ok("\"manifest\":" + _manifest_json)
 		"scenarios":
-			return _ok("\"scenarios\":" + _manifest.scenarios_json())
+			return _ok("\"scenarios\":" + _manifest_scenarios_json)
 		"reset":
 			return _cmd_reset(request)
 		"observe":
@@ -383,7 +397,7 @@ func _cmd_step(request: Dictionary) -> Dictionary:
 		if length > MAX_STEP_TICKS:
 			return _fail("'actions' must contain at most %d inputs per step call." % MAX_STEP_TICKS)
 		for i in range(length):
-			var normalized := _normalize_action_value(actions_value[i], "action at index %d" % i)
+			var normalized := _normalize_action_value(actions_value[i], "action at index", i)
 			if not bool(normalized["ok"]):
 				return normalized
 			inputs.append(str(normalized["value"]))
@@ -399,7 +413,7 @@ func _cmd_step(request: Dictionary) -> Dictionary:
 			elif requested != length:
 				return _fail("'ticks' must be omitted or equal to the number of actions.")
 	elif typeof(actions_value) == TYPE_DICTIONARY:
-		var normalized := _normalize_action_value(actions_value, "action")
+		var normalized := _normalize_action_value(actions_value, "action", -1)
 		if not bool(normalized["ok"]):
 			return normalized
 		var ticks := 1 if ticks_parameter == null else int(ticks_parameter)
@@ -502,7 +516,7 @@ func _cmd_run_until(request: Dictionary) -> Dictionary:
 		var action_json := str(normalized["value"])
 		if action_json.strip_edges() == "":
 			return _fail("Policy returned an empty action.")
-		var next_observation = await harness.step_actions([action_json])
+		var next_observation = await harness.step_action(action_json)
 		if next_observation == null:
 			return _fail(harness.last_error)
 		observation = next_observation
@@ -652,28 +666,51 @@ func _append_trace(parts: PackedStringArray, harness, start_index: int) -> void:
 	parts.append("\"observations\":[" + ",".join(trace_parts) + "]")
 
 func _normalize_action_text(action_json: String) -> Dictionary:
+	if _has_cached_action and action_json == _cached_action_input:
+		if _cached_action_ok:
+			return {"ok": true, "value": _cached_action_value}
+		return {"ok": false, "error": _cached_action_error}
 	var result = _adapter.normalize_action(action_json)
+	var normalized: Dictionary
 	if typeof(result) != TYPE_DICTIONARY:
-		return {"ok": false, "error": "normalize_action must return a result dictionary."}
-	if not bool(result.get("ok", false)):
-		return {"ok": false, "error": str(result.get("error", "invalid action"))}
-	var value = result.get("value", null)
-	if typeof(value) != TYPE_STRING:
-		return {"ok": false, "error": "normalize_action must return a string."}
-	return {"ok": true, "value": str(value)}
+		normalized = {"ok": false, "error": "normalize_action must return a result dictionary."}
+	elif not bool(result.get("ok", false)):
+		normalized = {"ok": false, "error": str(result.get("error", "invalid action"))}
+	else:
+		var value = result.get("value", null)
+		if typeof(value) != TYPE_STRING:
+			normalized = {"ok": false, "error": "normalize_action must return a string."}
+		else:
+			normalized = {"ok": true, "value": str(value)}
+	_has_cached_action = true
+	_cached_action_input = action_json
+	if bool(normalized.get("ok", false)):
+		_cached_action_ok = true
+		_cached_action_value = str(normalized["value"])
+		_cached_action_error = ""
+	else:
+		_cached_action_ok = false
+		_cached_action_value = ""
+		_cached_action_error = str(normalized.get("error", "invalid action"))
+	return normalized
 
-func _normalize_action_value(value, label: String) -> Dictionary:
+func _normalize_action_value(value, label_kind: String, index: int) -> Dictionary:
 	if typeof(value) != TYPE_DICTIONARY:
-		return _fail("%s must be a JSON object." % label)
+		return _fail("%s must be a JSON object." % _action_label(label_kind, index))
 	if _json.has_non_finite_number(value):
-		return _fail("%s must contain only finite numbers." % label)
+		return _fail("%s must contain only finite numbers." % _action_label(label_kind, index))
 	var normalized := _normalize_action_text(_json.encode(value))
 	if not bool(normalized["ok"]):
-		return _fail("Invalid %s: %s" % [label, str(normalized["error"])])
+		return _fail("Invalid %s: %s" % [_action_label(label_kind, index), str(normalized["error"])])
 	var action_text := str(normalized["value"])
 	if action_text.strip_edges() == "":
-		return _fail("%s normalized to empty JSON." % label)
+		return _fail("%s normalized to empty JSON." % _action_label(label_kind, index))
 	return {"ok": true, "value": action_text}
+
+func _action_label(label_kind: String, index: int) -> String:
+	if index < 0:
+		return label_kind
+	return "%s %d" % [label_kind, index]
 
 func _require_harness():
 	if _harness == null or not is_instance_valid(_harness):
