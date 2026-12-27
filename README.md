@@ -45,7 +45,7 @@ play and regression.
 | `Fixture/` | Reference adapter, bridge/runner/sandbox scenes and `FixtureSandbox.cs` |
 | `mcp-server/` | Dependency-free Node MCP stdio server, CLI and tests |
 | `Tests/AgentPlay.Tests/` | xUnit tests for core rules (manifest, conditions, replay format) |
-| `docs/` | [Adapting your game](docs/adapting.md), [protocol](docs/protocol.md), [security](docs/security.md) |
+| `docs/` | [Adapting your game](docs/adapting.md), [MCP clients](docs/clients.md), [protocol](docs/protocol.md), [security](docs/security.md) |
 | [AGENTS.md](AGENTS.md) | Instructions for AI agents and contributors: stack, verification commands, invariants, Git workflow |
 
 ## Quick start
@@ -81,6 +81,12 @@ configuration:
 `--godot <path>` overrides the Godot executable; otherwise `GODOT_BIN`, `GODOT_PATH`, `GODOT`, the
 common Windows console path and `godot` on `PATH` are tried in order.
 
+The MCP server is not published to npm yet; run it from a checkout or a release artifact once one is
+published. Copy-paste configs for VS Code Copilot, Claude Code, Claude Desktop, Codex CLI, Cursor,
+Windsurf, Cline and generic stdio clients are in [docs/clients.md](docs/clients.md). Run
+`node mcp-server/bin/godot-agent-play.js config --client <name> --project <dir> --bridge-scene <res://...>`
+to print a ready-to-paste config with absolute, correctly escaped paths.
+
 ## MCP tools
 
 The manifest declared by the adapter drives the tool schemas and descriptions:
@@ -111,7 +117,8 @@ replay format and versioning.
 2. Implement `IAgentPlayAdapter` in a game-owned node and author a bridge scene in the Godot editor:
    a root node with `res://addons/agent_play/Godot/AgentPlayBridge.cs` and a child adapter node. See
    [docs/adapting.md](docs/adapting.md).
-3. Build the project and point the MCP server at the bridge scene.
+3. Build the project and point the MCP server at the bridge scene (use the generated configs in
+   [docs/clients.md](docs/clients.md) for your MCP client).
 4. Keep the tooling out of exported games: exclude `addons/agent_play/*`, your bridge scene and
    adapter scripts in export presets, and add the export-only compile exclusion shown in
    [docs/adapting.md](docs/adapting.md#keeping-tooling-out-of-exports).

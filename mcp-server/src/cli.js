@@ -1,11 +1,11 @@
 import { cpSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { CLIENT_NAMES, PACKAGE_ROOT, resolveClientName } from "./clients.js";
 import { SERVER_NAME, SERVER_VERSION } from "./protocol.js";
 
 const DEFAULT_GODOT_WINDOWS = "C:\\Godot\\4.8.0mono\\Godot_v4.8-stable_mono_win64_console.exe";
 
-export const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+export { PACKAGE_ROOT };
 
 export class CliError extends Error {}
 
@@ -15,6 +15,7 @@ export function usage() {
     "",
     "Usage:",
     "  godot-agent-play [options]                 Run the MCP stdio server",
+    "  godot-agent-play config --client <name> [--project <dir>] [--bridge-scene <path>]",
     "  godot-agent-play install-addon <project> [--force]",
     "  godot-agent-play --help | --version",
     "",
@@ -25,8 +26,16 @@ export function usage() {
     "  --replays-dir <dir>    Replay directory (or AGENT_PLAY_REPLAYS_DIR; default <project>/.agent-play/replays)",
     "  --verbose              Log bridge traffic to stderr",
     "",
+    "Config options (prints a copy-paste MCP client config to stdout and the target file to stderr):",
+    `  --client <name>        ${CLIENT_NAMES.join(", ")}`,
+    "  --project <dir>        Godot project directory (default: current directory)",
+    "  --bridge-scene <path>  res:// path of the authored bridge scene (or AGENT_PLAY_BRIDGE_SCENE)",
+    "  --godot <path>         Add --godot <path> to the generated config",
+    "  --replays-dir <dir>    Add --replays-dir <dir> to the generated config",
+    "  --node <path>          Node executable for the generated config (default: current node)",
+    "",
     "The bridge scene must have a root node using res://addons/agent_play/Godot/AgentPlayBridge.cs",
-    "and a child node implementing IAgentPlayAdapter (see docs/adapting.md).",
+    "and a child node implementing IAgentPlayAdapter (see docs/adapting.md and docs/clients.md).",
     "",
   ].join("\n");
 }
@@ -62,7 +71,75 @@ export function parseCliArgs(argv, options = {}) {
   if (first === "install-addon") {
     return parseInstallArgs(argv.slice(1), { cwd });
   }
+  if (first === "config") {
+    return parseConfigArgs(argv.slice(1), { cwd, env, ...options });
+  }
   return parseServeArgs(argv, { cwd, env, ...options });
+}
+
+function parseConfigArgs(argv, options) {
+  const { cwd, env } = options;
+  let client = "";
+  let projectDir = cwd;
+  let bridgeScene = (env.AGENT_PLAY_BRIDGE_SCENE ?? "").trim();
+  let godotPath = "";
+  let replaysDir = "";
+  let nodePath = options.nodePath || process.execPath;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--help" || arg === "-h") {
+      return { command: "help" };
+    }
+    const nextValue = () => {
+      const value = argv[++i];
+      if (value === undefined || value.startsWith("--")) {
+        throw new CliError(`Option ${arg} requires a value.`);
+      }
+      return value;
+    };
+    if (arg === "--client") {
+      client = nextValue().trim().toLowerCase();
+    } else if (arg === "--project") {
+      projectDir = resolve(cwd, nextValue());
+    } else if (arg === "--bridge-scene") {
+      bridgeScene = nextValue().trim();
+    } else if (arg === "--godot") {
+      godotPath = nextValue();
+    } else if (arg === "--replays-dir") {
+      replaysDir = resolve(cwd, nextValue());
+    } else if (arg === "--node") {
+      nodePath = nextValue();
+    } else if (arg.startsWith("-")) {
+      throw new CliError(`Unknown config option: ${arg}`);
+    } else {
+      throw new CliError(`Unexpected config argument: ${arg}`);
+    }
+  }
+  if (!client) {
+    throw new CliError(
+      `config requires --client <name>. Supported clients: ${CLIENT_NAMES.join(", ")}.`,
+    );
+  }
+  const resolvedClient = resolveClientName(client);
+  if (!resolvedClient) {
+    throw new CliError(
+      `Unknown client '${client}'. Supported clients: ${CLIENT_NAMES.join(", ")}.`,
+    );
+  }
+  if (!bridgeScene) {
+    throw new CliError(
+      "--bridge-scene is required (or set AGENT_PLAY_BRIDGE_SCENE) with the res:// path of your bridge scene.",
+    );
+  }
+  return {
+    command: "config",
+    client: resolvedClient,
+    projectDir,
+    bridgeScene,
+    godotPath,
+    replaysDir,
+    nodePath,
+  };
 }
 
 function parseInstallArgs(argv, { cwd }) {
