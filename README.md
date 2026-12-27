@@ -175,6 +175,7 @@ relates to `protocolVersion`, replay `schemaVersion` (currently `2`; `1` is stil
 | Connect VS Code Copilot, Claude, Codex, Cursor, Windsurf, Cline and more | [docs/clients.md](docs/clients.md) |
 | Understand the bridge protocol, conditions, replays, replay diffs, audit, verify-replay, limits and versioning | [docs/protocol.md](docs/protocol.md) |
 | Run manifest scenarios and check golden replays in CI | [Scenario regression in CI](docs/adapting.md#scenario-regression-in-ci) |
+| Measure throughput, latency and memory or use fast deterministic pacing | [Performance and benchmarking](docs/adapting.md#performance-and-benchmarking) |
 | Pin, update or cut a tagged release; version bump checklist | [Releases and versioning](docs/development.md#releases-and-versioning) |
 | See the demo media and how it was captured | [docs/media/README.md](docs/media/README.md) |
 | Report a vulnerability or review the threat model | [SECURITY.md](SECURITY.md), [docs/security.md](docs/security.md) |
