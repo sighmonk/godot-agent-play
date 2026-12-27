@@ -55,6 +55,8 @@ replay format and local MCP server are generic and work the same for every game.
 - **Replay diff CLI** — `godot-agent-play replay-diff <a.json> <b.json>` reports metadata, seed,
   input and JSON-pointer field differences, optionally annotated with the adapter's observation
   schema.
+- **Scenario batch runner** — `godot-agent-play test` runs manifest scenarios over one bridge and
+  checks checked-in golden replays, with `--repeat`, `--update-golden`, JSON and JUnit reports.
 - **Determinism guardrails** — the harness/bridge audits the adapter subtree at startup (process
   modes, `Engine.time_scale`, fixed FPS and physics ticks, `_process` gameplay, impure `observe`
   and paused-state mutation heuristics), supports strict mode (`--strict-audit` /
@@ -75,11 +77,13 @@ executable) and Node.js 22 or newer. No .NET SDK or addon installation is requir
 ```powershell
 godot --headless --path . --import
 node mcp-server/examples/demo-flow.mjs
+node mcp-server/bin/godot-agent-play.js test --project . --adapter res://Fixture/FixtureAdapter.gd --golden Fixture/golden
 node mcp-server/bin/godot-agent-play.js --project . --adapter res://Fixture/FixtureAdapter.gd
 ```
 
-The demo drives the reference fixture over MCP and verifies a replay byte-for-byte. The last command
-starts the MCP stdio server and waits for JSON-RPC input. Ready-to-paste configs for VS Code Copilot,
+The demo drives the reference fixture over MCP and verifies a replay byte-for-byte; the `test`
+command runs both fixture scenarios against the checked-in golden replays. The last command starts
+the MCP stdio server and waits for JSON-RPC input. Ready-to-paste configs for VS Code Copilot,
 Claude Code, Claude Desktop, Codex CLI, Cursor, Windsurf, Cline and generic stdio clients are in
 [docs/clients.md](docs/clients.md). The CLI is not published to the npm registry yet
 ([#9](https://github.com/sighmonk/godot-agent-play/issues/9)); run it from this checkout or a pinned
@@ -126,6 +130,13 @@ When a replay diverges or is rejected, `replay-diff` compares two replay files a
 seed, input and JSON-pointer field differences, optionally annotated with the adapter's observation
 schema; see [comparing replays](docs/protocol.md#comparing-replays).
 
+For CI, `godot-agent-play test --project <game> --adapter res://AgentPlay/MyGameAdapter.gd --golden tests/golden`
+runs every manifest scenario over one bridge and fails on gameplay drift, missing goldens or
+unreached conditions; use `--update-golden` to refresh goldens for reached scenarios and
+`--junit <file>` or `--json` for reports. See
+[scenario regression in CI](docs/adapting.md#scenario-regression-in-ci) for options, the result
+schema and a GitHub Actions recipe.
+
 Misconfigured adapter subtrees are flagged by the determinism audit (sorted warnings in the bridge
 ready handshake, stderr warnings in the MCP server, and `--strict-audit` /
 `AGENT_PLAY_STRICT_AUDIT=1` to fail startup); see the audit warning codes and the deterministic
@@ -163,6 +174,7 @@ relates to `protocolVersion`, replay `schemaVersion` (currently `2`; `1` is stil
 | Adapt my game: adapter contract, manifest, policies, determinism audit and ordering checklist | [docs/adapting.md](docs/adapting.md) |
 | Connect VS Code Copilot, Claude, Codex, Cursor, Windsurf, Cline and more | [docs/clients.md](docs/clients.md) |
 | Understand the bridge protocol, conditions, replays, replay diffs, audit, verify-replay, limits and versioning | [docs/protocol.md](docs/protocol.md) |
+| Run manifest scenarios and check golden replays in CI | [Scenario regression in CI](docs/adapting.md#scenario-regression-in-ci) |
 | Pin, update or cut a tagged release; version bump checklist | [Releases and versioning](docs/development.md#releases-and-versioning) |
 | See the demo media and how it was captured | [docs/media/README.md](docs/media/README.md) |
 | Report a vulnerability or review the threat model | [SECURITY.md](SECURITY.md), [docs/security.md](docs/security.md) |

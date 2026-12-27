@@ -10,6 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+
+- `godot-agent-play test` scenario batch runner and golden replay regression check over one bridge
+  with `--scenarios`, `--golden`, `--update-golden`, `--repeat`, JSON and JUnit reports, checked-in
+  fixture goldens and a consumer CI recipe.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added
