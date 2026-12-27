@@ -122,6 +122,104 @@ Result dictionaries:
   verification can diverge even when physics ticks are fixed; prefer moving gameplay timing into
   `_physics_process` or an injected tick clock where practical.
 
+### Deterministic ordering checklist
+
+Use this checklist when gameplay resolves hits, overlaps, damage, targeting or any other competing
+event, and when you review replay failures:
+
+- [ ] **Resolve competing hits at `SceneTree.PhysicsFrame`.** Godot flushes `Area3D`/`Area2D`
+  overlap signals before the node `_physics_process` phase, in physics-engine order. Collect
+  candidates during callbacks and resolve them at `SceneTree.PhysicsFrame` (or another explicitly
+  ordered point) instead of acting immediately on overlap arrival order.
+- [ ] **Sort candidates by stable keys.** Use combat/team order, a monotonic sequence number, scene
+  path/name or another deterministic key. Never use instance IDs, hash/set/dictionary iteration
+  order, physics overlap order or file-system order as tie-breakers; keep collections ordered and
+  sort explicitly before resolving.
+- [ ] **Use seeded RNG only.** Seed every `RandomNumberGenerator` (and any gameplay RNG state) in
+  `start_run(seed)` and reset it in `stop_run()`/`release_inputs()`; never call unseeded
+  `randf()`/`randi()` or rely on global RNG state that leaks between runs.
+- [ ] **No `_Process`, frame delta or wall-clock gameplay.** Advance rules only in fixed
+  `_physics_process` ticks with fixed values; do not use `_process`, `delta`-scaled rules,
+  `Time.get_ticks_*`, `Time.get_datetime_*`, `OS.get_ticks_*` or `Engine.time_scale` for gameplay.
+  If `_process` must remain, run with a fixed process step matching physics ticks (`--fixed-fps`).
+- [ ] **Keep the fixed tick fixed.** Keep `Engine.physics_ticks_per_second` at the project setting
+  and do not change `Engine.time_scale` at runtime; all gameplay timers/counters derive from ticks
+  (or fixed `1.0 / physics_ticks_per_second` steps), and `SceneTreeTimer`s do not run while paused
+  (`process_always = false` when used at all).
+- [ ] **Emit canonical JSON from a pure `observe`.** Fixed key order, rounded numbers with invariant
+  formatting (`agent_play_json.gd` or the fixture formatter), no unordered map/array output, and
+  no state mutation in `observe(tick)`. Observations must stay byte-identical across Godot 4.3+
+  and repeated runs.
+- [ ] **Stress-check in CI.** Save a replay and run `verify-replay --repeat 10` in fast and
+  real `--realtime` modes; a clean run must have no audit warnings and exit 0.
+
+## Determinism audit
+
+`AgentPlayHarness` audits the adapter subtree when it is configured and again at `start()`; the
+bridge performs the same audit during startup and reports the warnings in its ready handshake and
+through the `audit` command. Traversal is deterministic (siblings sorted by node name, full paths
+relative to the adapter), warnings are deduplicated and keep their first-seen order, and no
+wall-clock value is used for simulation logic. The MCP server prints startup warnings to stderr
+and `agent_play_runner.gd` prints them as `AUDIT <code>: <message>` lines.
+
+| Warning code | Trigger | Fix |
+| --- | --- | --- |
+| `adapter_not_pausable` | The adapter node is not `Node.PROCESS_MODE_PAUSABLE` (an `INHERIT` adapter inherits the harness `PROCESS_MODE_ALWAYS`). | Set `process_mode = Node.PROCESS_MODE_PAUSABLE` in the adapter's `_ready()`. |
+| `always_process_mode` | A descendant of the adapter explicitly uses `PROCESS_MODE_ALWAYS`. | Make every gameplay node `PROCESS_MODE_PAUSABLE` (or `DISABLED`); only the harness and bridge need `Always`. |
+| `process_gameplay` | A node in the adapter subtree (including the adapter) overrides `_process()` and no fixed process step is configured. | Move gameplay to `_physics_process`, or launch with `--godot-arg=--fixed-fps --godot-arg=<physics-ticks-per-second>` (equal to `Engine.physics_ticks_per_second`). |
+| `time_scale` | `Engine.time_scale` is not `1.0`. | Restore `Engine.time_scale = 1.0` before agent play starts; do not animate time scale in gameplay rules. |
+| `physics_ticks_override` | `Engine.physics_ticks_per_second` differs from the project setting `physics/common/physics_ticks_per_second`. | Keep the project's fixed physics rate; derive timing from ticks instead of changing the rate at runtime. |
+| `fixed_fps_mismatch` | A fixed process FPS (for example from `--fixed-fps`) is set but differs from `Engine.physics_ticks_per_second`. | Use the same value for `--fixed-fps` and the project physics rate so `_process` and physics advance in lockstep. |
+| `fixed_fps_invalid` / `fixed_fps_ignored` | The fixed-FPS argument has a non-positive/invalid value, or `--fixed-fps` appears after `--` where Godot ignores it as a user argument. | Pass a positive integer via `--godot-arg=--fixed-fps --godot-arg=60` (before the launcher/scene), matching physics ticks per second. |
+| `observe_not_pure` (heuristic) | Calling `observe(0)` twice at the start of a run returns different JSON. | Make `observe(tick)` a pure read of current state; never mutate counters, timers or RNG in it. |
+| `state_changed_while_paused` (heuristic) | The observation changes across idle paused physics frames after a step completes. | Remove `Always` gameplay nodes, `_process` mutations, `SceneTreeTimer`s with `process_always = true` and wall-clock/random fields from observations. |
+
+The last two checks are best-effort heuristics sampled at tick 0 and during idle paused frames, not
+on every tick; they complement the documented contract rather than replacing deterministic design
+and replay checks. Warnings are advisory by default. Pass `--strict-audit` to the server or set
+`AGENT_PLAY_STRICT_AUDIT=1` to make the bridge refuse to start (`{"ready":false,"error":"Determinism
+audit failed in strict mode: ..."}`, exit code 1); `AgentPlayHarness.start()` also returns an error
+when `audit_strict` is true and warnings exist. Run your checks with strict mode enabled in CI to
+keep new traps out.
+
+## Replay stability check
+
+`verify-replay` resets the harness and replays the same saved replay `N` times, comparing every
+observation byte-for-byte and reporting the first divergence/mismatch. It works with the default
+no-addon runtime (`--project` + `--adapter res://...`), the addon runtime (`--runtime`) and
+`--bridge-scene`, using the same server options (`--godot`, `--replays-dir`, `--godot-arg`,
+`--strict-audit`, `--verbose`):
+
+```powershell
+# Replay by name from <project>/.agent-play/replays (or --replays-dir), fast mode, 10 repeats
+node mcp-server/bin/godot-agent-play.js verify-replay first-kill --project C:\path\to\game --adapter res://AgentPlay/GameAdapter.gd --repeat 10
+
+# Replay by path with real-time 60 Hz physics pacing
+node mcp-server/bin/godot-agent-play.js verify-replay C:\path\to\game\.agent-play\replays\first-kill.json --project C:\path\to\game --adapter res://AgentPlay/GameAdapter.gd --realtime
+
+# Addon runtime with strict determinism audit
+node mcp-server/bin/godot-agent-play.js verify-replay first-kill --project C:\path\to\game --adapter res://AgentPlay/GameAdapter.gd --runtime res://addons/agent_play/agent_play_bridge_main.gd --repeat 10 --strict-audit
+```
+
+- `<name|path>`: a replay name (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, resolved to
+  `<replays-dir>/<name>.json`) or a file path (contains a path separator, ends with `.json` or
+  exists relative to the current directory).
+- `--repeat N`: replays `N` times (default `1`, maximum `1000`); each attempt resets the harness and
+  runs `replay_verify` against the saved trace, so any run-dependent divergence is caught.
+- Both `schemaVersion` 1 and 2 replays are accepted; `schemaVersion` 2 metadata is checked against
+  the active adapter before replaying (see [Manifest](#manifest) and
+  [protocol.md](protocol.md#replay-format)).
+- Default fast mode adds `--fixed-fps 60` to the Godot arguments unless you already passed
+  `--fixed-fps` via `--godot-arg`; `--realtime` leaves Godot in real-time 60 Hz physics pacing.
+  Both modes must produce the same bytes as the saved replay; `--realtime` is slower but exercises
+  wall-clock-paced frames.
+- `--strict-audit` fails (exit code 1) when startup or runtime audit warnings are present.
+- Exit codes: `0` = all repeats match, `1` = usage, file, bridge or strict-audit error, `2` = replay
+  mismatch/divergence. On success it prints a stable `PASS verify-replay ...` line; on mismatch it
+  prints `FAIL verify-replay ... repeat=<i>/<N> mode=<fast|realtime> mismatch at tick <t>` followed
+  by `expected:` and `actual:` observation JSON lines. These exit codes and lines are the CI hooks
+  (for example run `verify-replay --repeat 10` and `--realtime` as a pipeline step).
+
 ## Manifest
 
 `get_manifest()` returns a protocol-shaped dictionary (camelCase keys). The bridge validates it
@@ -140,6 +238,12 @@ before readiness and the MCP server validates it again before building tools:
 
 `agent_play_manifest.gd` performs the validation; `agent_play_json.gd` provides the canonical JSON
 encoder shared by the bridge and fixture.
+
+Replays saved with `schemaVersion` 2 record the manifest `name`, `protocolVersion`,
+`observationSchemaVersion` and the SHA-256 of the canonical `to_json()` manifest as `manifestHash`.
+Any manifest change (schemas, metrics, policies, scenarios, descriptions) changes the hash;
+`replay_verify` then rejects older replays with an actionable error before replaying, so re-record
+replays after changing the manifest. `schemaVersion` 1 replays have no metadata and remain readable.
 
 ### Reference manifest
 
@@ -176,19 +280,47 @@ The default no-addon runtime always uses the same repository revision as the MCP
 no version skew to manage. If you choose addon mode, pick one distribution method so the addon
 version stays pinned:
 
-- **Installer copy:** copy the addon from a checked-out release of this repository with
-  `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or `godot-agent-play
-  install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an existing copy.
-  Commit the resulting `addons/agent_play/` in your game repository or track it through your
-  dependency mechanism.
+- **Installer copy:** copy the addon from a pinned release artifact or checked-out release of this
+  repository with `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or
+  `godot-agent-play install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an
+  existing copy. `install-addon` writes `addons/agent_play/agent_play_install.json` with the package
+  version, `protocolVersion` and SHA-256 checksums/sizes for every installed file; commit that
+  manifest with the addon folder. Update the pin with `update-addon <project>`, which validates the
+  manifest and atomically replaces `addons/agent_play/` with the bundled copy while preserving
+  unrelated folders under `addons/`. Download and pinned update commands for tagged releases are in
+  [development.md](development.md#releases-and-versioning).
 - **Submodule/subtree:** add this repository as a git submodule or vendor copy at a pinned
   tag/commit and expose `addons/agent_play` in your project; update the pin deliberately and re-run
   the bridge checks.
 
+`update-addon` works offline against the CLI package you run it from: the target version is that
+package's version (`SERVER_VERSION` / `package.json`), so `--version <x.y.z>` is accepted only when
+it matches the bundled version. To move to a newer release, download and unpack the new release
+artifact and run its `update-addon` (or `install-addon --force`); package-manager/npm publishing is
+tracked in [#9](https://github.com/sighmonk/godot-agent-play/issues/9).
+Use `--check` for a read-only validation report or `--dry-run` to see the planned replacement
+without writing `addons/agent_play/`:
+
+```powershell
+node mcp-server/bin/godot-agent-play.js update-addon C:\path\to\your\game --check
+node mcp-server/bin/godot-agent-play.js update-addon C:\path\to\your\game
+node mcp-server/bin/godot-agent-play.js update-addon C:\path\to\your\game --json
+```
+
+Human output shows the installed pin and validity (version, checksum/layout issues and file count),
+the target version, the action (`up-to-date`, `update-available`, `repair-needed`, `would-update`,
+`would-repair` or `updated`), preserved unrelated addon folders and next verification steps. With
+`--json` the result has `ok`, `command` (`"update-addon"`), `updated`, `action`,
+`installedVersion`, `targetVersion`, `before`, `after`, `preservedAddons` and `nextSteps`; failures
+print `{ "ok": false, "command": "update-addon", "error": "..." }` and exit 1. `--check` exits 1 when
+the installed copy is missing a manifest, corrupt, or not at the target version; `--dry-run` exits 0
+after validating the bundled source.
+
 Do not mix an addon version with an incompatible MCP server protocol version: update both from the
 same repository revision and confirm the bridge handshake reports the expected `protocolVersion`
 (currently `1`). After updating, run your sandbox/runner checks and `list_scenarios` + one replay
-save/load through the MCP server.
+save/load through the MCP server. `schemaVersion` 2 replays record the adapter manifest hash;
+`schemaVersion` 1 replays remain readable but carry no metadata to check against the adapter.
 
 ## Scaffolding an adapter
 
@@ -214,6 +346,110 @@ The command never creates or edits `*.tscn`, `project.godot`, `.godot/` or any o
 file. The generated adapter parses and answers the bridge handshake with the placeholder manifest
 (`my_game`, `idle` policy, `idle-2s` scenario); replace the TODOs with game rules, keep the manifest
 and observation metrics in sync, then verify scenarios and replays.
+
+### One-command setup with `init`
+
+`init` wraps the same scaffold and writes the starter files an adopter needs in one step:
+
+```powershell
+node mcp-server/bin/godot-agent-play.js init --project C:\path\to\your\game --client copilot
+```
+
+| Path | Contents |
+| --- | --- |
+| `AgentPlay/<Name>.gd` | Adapter template from the scaffold (default `GameAdapter`; use `--name <Name>` to change it) |
+| `AgentPlay/README.md` | Setup checklist, including the exact Godot editor steps for the optional bridge scene |
+| `AgentPlay/mcp-client-config.json` | MCP client snippet for `--client` (default `generic`; `.toml` for `codex`); merge or copy it using [clients.md](clients.md) |
+| `.gitignore` | Adds `.agent-play/` when it is not already ignored |
+
+Without `--force`, `init` refuses to overwrite existing generated files; the `.gitignore` entry is
+only appended when missing and never rewrites other lines. It never creates `*.tscn`,
+`project.godot` or other editor-owned files: the bridge-scene steps are documentation for the Godot
+editor, not generated scenes. Add `--json` for a machine-readable result with `ok`, `command`
+(`"init"`), `adapterPath`, `client`, `files` (each with `path`, `kind` and `action`), `gitIgnore`,
+`clientConfig` (`path`, `format`, `hint`, `text`) and `nextSteps`; failures with `--json` print
+`{ "ok": false, "command": "init", "error": "..." }` and exit 1. Run the CLI from this checkout or a
+pinned release archive (see [development.md](development.md#releases-and-versioning)) until npm
+publishing exists ([#9](https://github.com/sighmonk/godot-agent-play/issues/9)); copy-paste configs
+and client-specific locations are in [clients.md](clients.md).
+
+## Doctor diagnostics
+
+Run `doctor` before wiring an MCP client or after changing the adapter, bridge scene, addon copy or
+Godot installation:
+
+```powershell
+node mcp-server/bin/godot-agent-play.js doctor --project C:\path\to\your\game --adapter res://AgentPlay/GameAdapter.gd
+node mcp-server/bin/godot-agent-play.js doctor --project C:\path\to\your\game --bridge-scene res://AgentPlay/Bridge.tscn --godot C:\Godot\4.8.0mono\Godot_v4.8-stable_mono_win64_console.exe --json
+```
+
+Options mirror the server (`--project`, `--adapter`, `--runtime`, `--bridge-scene`, `--godot`,
+`--replays-dir`, `--godot-arg`, and the `AGENT_PLAY_*` / `GODOT_*` environment defaults) plus
+`--json`. Checks run in order:
+
+- `node`: Node.js major version 22 or newer.
+- `godot`: runs `<godot> --version` and requires Godot 4.3+ (standard or .NET).
+- `project`: `project.godot` exists in the project directory.
+- `adapter` or `bridge-scene`: the adapter script exists, or the bridge scene exists and references
+  `agent_play_bridge.gd`. Missing files report the exact editor or `init` step that fixes them.
+- `runtime` (when `--runtime` is used): the launcher script exists.
+- `addon`: not installed is optional in the default no-addon mode and required with `--runtime`.
+  When present, validates `agent_play_install.json`, layout/checksums and compares the installed
+  version with the bundled `SERVER_VERSION`. The package's own source checkout is accepted without
+  an install manifest.
+- `bridge`: starts the real bridge handshake, validates the manifest with the MCP server
+  (`protocolVersion` 1, schemas, metrics, policies, scenarios) and lists tools, policies and
+  scenarios. If a prerequisite check failed, the handshake is reported as a skipped failure.
+- `replays`: the replay directory exists and is writable, or its nearest existing parent is writable
+  so `save_replay` can create it. The check does not leave files behind.
+- `git-ignore`: warns when the replay directory is inside the project but not ignored by `.gitignore`
+  or `.git/info/exclude`.
+- `export`: warns when `export_presets.cfg` is missing or a preset does not exclude `AgentPlay/*`,
+  `addons/agent_play/*` (when the addon is present) and a bridge scene outside `AgentPlay/`.
+
+Human output prints `[ok]`, `[warn]` or `[fail]` per check, a `Fix:` line for failures and actionable
+warnings, bridge details (`Tools`, `Policies`, `Scenarios`) and a summary. Exit code is 0 when no
+check fails and 1 otherwise; warnings alone exit 0.
+
+With `--json` the command prints only JSON to stdout:
+
+```json
+{
+  "ok": true,
+  "command": "doctor",
+  "version": "0.1.0",
+  "projectDir": "C:\\path\\to\\your\\game",
+  "mode": "adapter",
+  "checks": [
+    { "id": "node", "status": "ok", "message": "Node.js v24.22.3 meets the >= 22 requirement." },
+    { "id": "export", "status": "warn", "message": "No export_presets.cfg found; ...", "fix": "..." }
+  ],
+  "summary": { "ok": 8, "warn": 1, "fail": 0 },
+  "addon": {
+    "present": false,
+    "installedVersion": null,
+    "targetVersion": "0.1.0",
+    "valid": false,
+    "upToDate": false,
+    "optional": true
+  },
+  "bridge": {
+    "ready": true,
+    "protocolVersion": 1,
+    "manifest": { "name": "fixture", "protocolVersion": 1, "observationSchemaVersion": 1 },
+    "tools": ["reset", "observe", "step", "run_until", "list_scenarios", "save_replay", "load_replay"],
+    "policies": ["chase_attack", "idle"],
+    "scenarios": ["idle-2s", "first-kill"]
+  }
+}
+```
+
+Each check has `id`, `status` (`ok`, `warn` or `fail`), `message` and an optional `fix`; `summary`
+counts statuses. On failure `ok` is false, `bridge.ready` is false when the handshake ran and failed,
+and `bridge` is `null` when the handshake was skipped because an earlier check failed. Argument
+errors with `--json` print `{ "ok": false, "command": "doctor", "error": "..." }` and exit 1.
+Client setup after `doctor` passes is covered in [clients.md](clients.md); installing the CLI through
+npm is tracked in [#9](https://github.com/sighmonk/godot-agent-play/issues/9).
 
 ## Authoring the bridge scene (optional addon mode)
 
@@ -280,12 +516,17 @@ The reference fixture is the smallest complete adapter. A real game follows the 
       scenario conditions parse and are reachable within `timeoutMs`.
 - [ ] Gameplay rules use no wall-clock time, unseeded randomness or frame `delta`; gameplay driven
       from `_process` runs with `--fixed-fps` or moves to fixed physics ticks.
+- [ ] The determinism audit reports no warnings (`adapter_not_pausable`, `always_process_mode`,
+      `process_gameplay`, `time_scale`, `physics_ticks_override`, `fixed_fps_mismatch`,
+      `observe_not_pure`, `state_changed_while_paused`, ...); `--strict-audit` passes.
+- [ ] The deterministic ordering checklist above is satisfied: competing hits resolve at
+      `SceneTree.PhysicsFrame`, candidates sort by stable keys, RNG is seeded, and `observe` is pure.
 - [ ] The adapter answers `{"ready":true,"protocolVersion":1}` through the chosen launch mode
       (no-addon `--adapter` or addon `--runtime`/`--bridge-scene`).
 - [ ] `AgentPlay/*`, `addons/agent_play/*` and bridge scenes are excluded from export presets;
       `.agent-play/` is in `.gitignore`.
 - [ ] `list_scenarios`, `run_until` for each scenario, `save_replay` + `load_replay` (`matches:
-      true`, `firstDifference: null`) and a repeated run pass.
+      true`, `firstDifference: null`) and `verify-replay --repeat 10` (fast and `--realtime`) pass.
 
 ## Headless runner
 
@@ -308,14 +549,20 @@ Arguments are `--adapter=<res://script>`, `--seed=<uint64>`, `--scenario=<id>`, 
 `--options=<json>`, `--until=<condition>` and `--ticks=<n>`; explicit arguments override scenario
 values. The runner prints `OBS <observation json>` per captured observation, then a line starting
 with `DONE` (seed, ticks, policy, reach status) and exits 0, or prints `FAIL <message>` and exits 1
-(including when a condition is not reached within the tick budget).
+(including when a condition is not reached within the tick budget). It also prints determinism audit
+warnings as `AUDIT <code>: <message>` lines; with `AGENT_PLAY_STRICT_AUDIT=1` it fails when any
+warning is present.
 
 ## Fixture sandbox
 
 `Fixture/FixtureSandbox.gd` checks the core rules and reference adapter without the MCP server:
 seeded determinism, action normalization, pause/resume, batch vs single stepping parity, 10 repeated
 runs with identical canonical traces, scenario execution, condition evaluation, manifest
-validation, canonical JSON formatting and replay build/verify:
+validation, canonical JSON formatting, replay build/parse/verify including `schemaVersion` 2
+metadata and `schemaVersion` 1 compatibility, and the determinism audit. The fixture includes two
+deliberate trap adapters for the audit tests: `Fixture/AuditTrapAdapter.gd` (`PROCESS_MODE_ALWAYS`
+gameplay plus a `_process` mutator) and `Fixture/AuditImpureAdapter.gd` (state-mutating `observe`),
+next to the clean `Fixture/FixtureAdapter.gd` fix:
 
 ```powershell
 godot --headless --path . --script res://Fixture/FixtureSandbox.gd

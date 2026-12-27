@@ -1,0 +1,239 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (vX.Y.Z); defaults to v<package.json version>"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Build and smoke-test artifacts without tagging or publishing"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  GODOT_VERSION: "4.8.0"
+
+jobs:
+  verify:
+    name: Verify release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Require main for manual releases
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run manual releases from main; ${GITHUB_REF} is not allowed."
+          exit 1
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Resolve and validate release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            tag="v$(node -p "require('./package.json').version")"
+          fi
+          node mcp-server/scripts/release.mjs check --tag "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Godot
+        uses: chickensoft-games/setup-godot@v2.5.0
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+          include-templates: false
+
+      - name: Import Godot project
+        run: godot --headless --path . --import
+
+      - name: Run fixture sandbox
+        run: |
+          set -euo pipefail
+          status=0
+          output="$(godot --headless --path . --script res://Fixture/FixtureSandbox.gd 2>&1)" || status=$?
+          printf '%s\n' "$output"
+          if [ "$status" -ne 0 ] || ! grep -q '\[FixtureSandbox\] PASS' <<<"$output"; then
+            echo "::error::Fixture sandbox failed (exit ${status})."
+            exit 1
+          fi
+
+      - name: Run fixture scenarios with the headless runner
+        run: |
+          set -euo pipefail
+          for scenario in idle-2s first-kill; do
+            echo "::group::Scenario ${scenario}"
+            status=0
+            output="$(godot --headless --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://Fixture/FixtureAdapter.gd --scenario="${scenario}" 2>&1)" || status=$?
+            printf '%s\n' "$output"
+            if [ "$status" -ne 0 ] || ! grep -q '^DONE ' <<<"$output"; then
+              echo "::error::Fixture runner scenario failed: ${scenario} (exit ${status})."
+              exit 1
+            fi
+            echo "::endgroup::"
+          done
+
+      - name: Run Node unit tests
+        run: node --test mcp-server/test/unit.test.mjs
+
+      - name: Run MCP integration test
+        env:
+          GODOT_BIN: godot
+        run: node --test mcp-server/test/integration.test.mjs
+
+      - name: Smoke-test release artifact
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: node mcp-server/scripts/release.mjs smoke --tag "$RELEASE_TAG"
+
+  package:
+    name: Build release artifacts
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Resolve and validate release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            tag="v$(node -p "require('./package.json').version")"
+          fi
+          node mcp-server/scripts/release.mjs check --tag "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Build source archive
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: node mcp-server/scripts/release.mjs package --tag "$RELEASE_TAG" --out dist
+
+      - name: Build npm tarball
+        run: npm pack --pack-destination dist
+
+      - name: Write checksums
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            sha256sum ./*.zip ./*.tgz > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Smoke-test release artifact
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: node mcp-server/scripts/release.mjs smoke --tag "$RELEASE_TAG" --artifact "dist/godot-agent-play-$RELEASE_TAG.zip"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-artifacts
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [verify, package]
+    if: ${{ github.event_name == 'push' || inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Resolve and validate release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            tag="v$(node -p "require('./package.json').version")"
+          fi
+          node mcp-server/scripts/release.mjs check --tag "$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: release-artifacts
+          path: dist
+
+      - name: Smoke-test downloaded artifact
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: node mcp-server/scripts/release.mjs smoke --tag "$RELEASE_TAG" --artifact "dist/godot-agent-play-$RELEASE_TAG.zip"
+
+      - name: Generate release notes
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: node mcp-server/scripts/release.mjs notes --tag "$RELEASE_TAG" --out release-notes.md
+
+      - name: Create tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+              -f "ref=refs/tags/${RELEASE_TAG}" -f "sha=${GITHUB_SHA}" >/dev/null
+          fi
+          extra_args=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            extra_args+=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" \
+            --verify-tag \
+            --title "godot-agent-play $RELEASE_TAG" \
+            --notes-file release-notes.md \
+            "${extra_args[@]}" \
+            ./dist/*.zip ./dist/*.tgz ./dist/SHA256SUMS.txt

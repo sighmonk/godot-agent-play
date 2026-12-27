@@ -3,7 +3,7 @@ extends Node
 ## Headless stdin/stdout protocol bridge. Reads one JSON command per stdin line and writes one
 ## marker-prefixed JSON response per stdout line (@agent-play {...}); unrelated stdout lines are game
 ## logs ignored by the client. Commands: manifest, scenarios, reset, observe, step, run_until,
-## replay and replay_verify.
+## replay, replay_verify and audit.
 ##
 ## Add the game adapter as a direct child node implementing the GDScript adapter contract (or assign
 ## adapter_path / call configure before adding the bridge to the tree). The same file is used by
@@ -43,6 +43,7 @@ var _adapter = null
 var _configured_adapter = null
 var _harness = null
 var _applied_inputs: Array = []
+var _replay_metadata: Dictionary = {}
 var _stdin_thread: Thread = null
 var _stdin_mutex := Mutex.new()
 var _stdin_queue: Array = []
@@ -74,7 +75,10 @@ func _ready() -> void:
 		return
 	_stdin_thread = Thread.new()
 	_stdin_thread.start(_read_stdin_loop)
-	_write_line("{\"ready\":true,\"protocolVersion\":" + str(PROTOCOL_VERSION) + "}")
+	var ready_line := "{\"ready\":true,\"protocolVersion\":" + str(PROTOCOL_VERSION)
+	if _harness != null and not _harness.audit_warnings.is_empty():
+		ready_line += ",\"warnings\":" + _json.encode(_harness.audit_warnings)
+	_write_line(ready_line + "}")
 
 func _process(_delta: float) -> void:
 	if _busy or _shutting_down:
@@ -107,6 +111,13 @@ func _initialize_bridge() -> String:
 	var manifest_error: String = _manifest.from_dictionary(adapter.get_manifest())
 	if manifest_error != "":
 		return manifest_error
+	_replay_metadata = {
+		"adapter": _manifest.name,
+		"protocolVersion": _manifest.protocol_version,
+		"observationSchemaVersion": _manifest.observation_schema_version,
+		"manifestHash": _manifest.to_json().sha256_text(),
+		"godotVersion": _engine_version(),
+	}
 	var harness = _harness_script.new()
 	harness.name = "AgentPlayHarness"
 	harness.record_trace = true
@@ -115,7 +126,14 @@ func _initialize_bridge() -> String:
 	var harness_error: String = harness.configure(adapter)
 	if harness_error != "":
 		return harness_error
+	harness.audit_strict = _strict_audit_enabled()
+	if harness.audit_strict and not harness.audit_warnings.is_empty():
+		return "Determinism audit failed in strict mode: " + harness.format_audit_warnings()
 	return ""
+
+func _strict_audit_enabled() -> bool:
+	var value := OS.get_environment("AGENT_PLAY_STRICT_AUDIT").strip_edges().to_lower()
+	return value == "1" or value == "true" or value == "yes" or value == "on"
 
 func _resolve_adapter():
 	if _configured_adapter != null:
@@ -295,7 +313,18 @@ func _execute(command: String, request: Dictionary) -> Dictionary:
 		"replay_verify":
 			var verify_result = await _cmd_replay_verify(request)
 			return verify_result
+		"audit":
+			return _cmd_audit()
 	return _fail("Unknown command '%s'." % command)
+
+func _cmd_audit() -> Dictionary:
+	var harness = _require_harness()
+	if harness == null:
+		return _fail("The agent play harness is not available.")
+	return _ok(
+		"\"strict\":" + ("true" if bool(harness.audit_strict) else "false")
+		+ ",\"warnings\":" + _json.encode(harness.audit_warnings)
+	)
 
 func _cmd_reset(request: Dictionary) -> Dictionary:
 	var seed_property := _require_property(request, "seed")
@@ -497,10 +526,16 @@ func _cmd_replay() -> Dictionary:
 	var harness = _require_running()
 	if typeof(harness) == TYPE_DICTIONARY and not bool(harness["ok"]):
 		return harness
-	var replay_result = _replay_format.build(harness.seed_value, _applied_inputs, harness.trace)
+	var replay_result = _replay_format.build(
+		harness.seed_value,
+		_applied_inputs,
+		harness.trace,
+		_replay_metadata
+	)
 	if not bool(replay_result["ok"]):
 		return _fail(str(replay_result["error"]))
 	var parts := PackedStringArray()
+	parts.append("\"schemaVersion\":" + str(_replay_format.current_schema_version()))
 	parts.append("\"seed\":" + str(harness.seed_value))
 	parts.append("\"ticks\":" + str(_applied_inputs.size()))
 	parts.append("\"replay\":" + _json.quote(str(replay_result["replay"])))
@@ -513,6 +548,12 @@ func _cmd_replay_verify(request: Dictionary) -> Dictionary:
 	var replay_result = _replay_format.parse(str(replay_property["value"]))
 	if not bool(replay_result["ok"]):
 		return _fail("Invalid replay: " + str(replay_result["error"]))
+	var replay_schema_version := int(replay_result["schemaVersion"])
+	var replay_metadata = replay_result["metadata"]
+	if replay_metadata != null:
+		var metadata_error := _check_replay_metadata(replay_metadata)
+		if metadata_error != "":
+			return _fail("Incompatible replay: " + metadata_error)
 	var normalized_inputs: Array = []
 	var replay_inputs = replay_result["inputs"]
 	for i in range(replay_inputs.size()):
@@ -556,6 +597,11 @@ func _cmd_replay_verify(request: Dictionary) -> Dictionary:
 	var matches := first_difference < 0
 	var parts := PackedStringArray()
 	parts.append("\"matches\":" + ("true" if matches else "false"))
+	parts.append("\"schemaVersion\":" + str(replay_schema_version))
+	if replay_metadata != null:
+		parts.append("\"metadata\":" + _replay_format.encode_metadata(replay_metadata))
+	else:
+		parts.append("\"metadata\":null")
 	parts.append("\"seed\":" + str(int(replay_result["seed"])))
 	parts.append("\"ticks\":" + str(replay_inputs.size()))
 	parts.append("\"observations\":" + str(trace.size()))
@@ -569,6 +615,35 @@ func _cmd_replay_verify(request: Dictionary) -> Dictionary:
 		)
 	parts.append("\"observation\":" + str(harness.observe()["json"]))
 	return _ok(",".join(parts))
+
+func _check_replay_metadata(metadata: Dictionary) -> String:
+	var adapter_name := str(metadata.get("adapter", ""))
+	if adapter_name != _manifest.name:
+		return "Replay adapter '%s' does not match the current adapter '%s'." % [
+			adapter_name,
+			_manifest.name,
+		]
+	var protocol_version := int(metadata.get("protocolVersion", 0))
+	if protocol_version != _manifest.protocol_version:
+		return "Replay protocolVersion %d does not match the current protocolVersion %d." % [
+			protocol_version,
+			_manifest.protocol_version,
+		]
+	var observation_schema_version := int(metadata.get("observationSchemaVersion", 0))
+	if observation_schema_version != _manifest.observation_schema_version:
+		return (
+			"Replay observationSchemaVersion %d does not match the current adapter "
+			+ "observationSchemaVersion %d."
+		) % [observation_schema_version, _manifest.observation_schema_version]
+	var expected_hash := str(_replay_metadata["manifestHash"])
+	var replay_hash := str(metadata.get("manifestHash", ""))
+	if replay_hash != expected_hash:
+		return (
+			"Replay manifestHash '%s' does not match the current adapter manifest '%s'; "
+			+ "the adapter manifest changed since the replay was saved. Re-record the replay "
+			+ "with the current adapter or verify it with the adapter version that saved it."
+		) % [replay_hash, expected_hash]
+	return ""
 
 func _append_trace(parts: PackedStringArray, harness, start_index: int) -> void:
 	var trace_parts := PackedStringArray()

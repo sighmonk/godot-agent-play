@@ -61,7 +61,7 @@ export function validateAdapterName(name) {
   return name;
 }
 
-function renderAdapterSource(className) {
+export function renderAdapterSource(className) {
   return `extends Node
 
 ## Game-owned adapter scaffold for godot-agent-play (${className}). It owns every game rule:
@@ -367,7 +367,7 @@ class IdlePolicy extends RefCounted:
 `;
 }
 
-function renderReadme(className) {
+export function renderReadme(className) {
   const fence = "```";
   return `# ${className} scaffold
 
@@ -433,6 +433,17 @@ It must print \`OBS ...\` lines, then \`DONE seed=1 ticks=... policy=idle reache
 120 ticks at the default 60 physics ticks per second) and exit 0.
 With the addon installed, replace the \`--script\` path with
 \`res://addons/agent_play/agent_play_runner_main.gd\`.
+
+Once a replay is saved, stress-check it repeatedly from the CLI (fast mode and real-time pacing):
+
+${fence}powershell
+godot-agent-play verify-replay <name> --project . --adapter res://AgentPlay/${className}.gd --repeat 10
+godot-agent-play verify-replay <name> --project . --adapter res://AgentPlay/${className}.gd --realtime
+${fence}
+
+The determinism audit must report no warnings; start the server with \`--strict-audit\` (or
+\`AGENT_PLAY_STRICT_AUDIT=1\`) to fail startup when warnings are present. See
+\`docs/adapting.md\` for the audit warning codes, fixes and deterministic ordering checklist.
 
 ## 4. Replace the TODOs
 

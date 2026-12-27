@@ -32,8 +32,9 @@ authentication layer. To report a vulnerability, follow the private process in
 - Replays can contain action logs and observations; keep `.agent-play/` out of version control if
   your game state is sensitive.
 - `load_replay` reads a local JSON file and replays it inside the game; only load replay files you
-  trust. The bridge validates the replay envelope (`schemaVersion`, seed, input/observation counts,
-  per-entry object shapes) and adapter action normalization before applying actions.
+  trust. The bridge validates the replay envelope (`schemaVersion` 1 or 2, v2 metadata fields, seed,
+  input/observation counts, per-entry object shapes) and adapter action normalization before
+  applying actions; v2 metadata mismatches against the active adapter are rejected before replaying.
 
 ## Input limits and stability
 
