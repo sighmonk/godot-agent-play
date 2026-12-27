@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
+import { ADDON_MANIFEST_FILE, inspectAddonDirectory } from "../src/addon.js";
 
 export const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -46,14 +47,19 @@ const REQUIRED_ARCHIVE_FILES = [
   "addons/agent_play/agent_play_protocol.gd",
   "addons/agent_play/agent_play_runner_main.gd",
   "mcp-server/bin/godot-agent-play.js",
+  "mcp-server/src/addon.js",
   "mcp-server/src/bridge.js",
   "mcp-server/src/cli.js",
   "mcp-server/src/clients.js",
+  "mcp-server/src/doctor.js",
+  "mcp-server/src/ignore.js",
+  "mcp-server/src/init.js",
   "mcp-server/src/protocol.js",
   "mcp-server/src/replay-diff.js",
   "mcp-server/src/replay.js",
   "mcp-server/src/scaffold.js",
   "mcp-server/src/server.js",
+  "mcp-server/src/verify.js",
   "Fixture/FixtureAdapter.gd",
   "docs/development.md",
   "docs/protocol.md",
@@ -605,10 +611,13 @@ function listFilesRecursive(dir, prefix = "") {
   return result;
 }
 
-function compareDirectories(sourceDir, targetDir) {
-  const sourceFiles = listFilesRecursive(sourceDir);
-  const targetFiles = listFilesRecursive(targetDir);
-  if (JSON.stringify(sourceFiles) !== JSON.stringify(targetFiles)) {
+function compareDirectories(sourceDir, targetDir, { addonVersion = "" } = {}) {
+  const sourceFiles = listFilesRecursive(sourceDir).sort();
+  const targetFiles = listFilesRecursive(targetDir).sort();
+  const expectedTargetFiles = addonVersion
+    ? [...sourceFiles, ADDON_MANIFEST_FILE].sort()
+    : sourceFiles;
+  if (JSON.stringify(expectedTargetFiles) !== JSON.stringify(targetFiles)) {
     throw new ReleaseError(
       `Installed addon file list differs from the release artifact: ${targetDir}`,
     );
@@ -618,6 +627,16 @@ function compareDirectories(sourceDir, targetDir) {
     const target = readFileSync(join(targetDir, ...rel.split("/")));
     if (!source.equals(target)) {
       throw new ReleaseError(`Installed addon file differs from the release artifact: ${rel}`);
+    }
+  }
+  if (addonVersion) {
+    const inspection = inspectAddonDirectory(targetDir, { targetVersion: addonVersion });
+    if (!inspection.valid || !inspection.upToDate) {
+      throw new ReleaseError(
+        `Installed addon manifest failed validation: ${
+          inspection.issues.join("; ") || `version ${inspection.installedVersion} != ${addonVersion}`
+        }`,
+      );
     }
   }
 }
@@ -683,14 +702,18 @@ export function smokeTestRelease({ tag, artifactPath, rootDir = PACKAGE_ROOT } =
       throw new ReleaseError("Artifact install-addon did not report an installed addon.");
     }
     const installedDir = join(projectDir, "addons", "agent_play");
-    compareDirectories(join(extractedRoot, "addons", "agent_play"), installedDir);
+    compareDirectories(join(extractedRoot, "addons", "agent_play"), installedDir, {
+      addonVersion: layout.version,
+    });
 
     const refused = runExtractedCli(cliPath, ["install-addon", projectDir], 1);
     if (!refused.stderr.includes("--force")) {
       throw new ReleaseError("Artifact install-addon did not refuse overwriting without --force.");
     }
     runExtractedCli(cliPath, ["install-addon", projectDir, "--force"]);
-    compareDirectories(join(extractedRoot, "addons", "agent_play"), installedDir);
+    compareDirectories(join(extractedRoot, "addons", "agent_play"), installedDir, {
+      addonVersion: layout.version,
+    });
 
     return {
       tag: layout.tag,

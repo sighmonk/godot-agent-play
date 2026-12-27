@@ -61,7 +61,7 @@ export function validateAdapterName(name) {
   return name;
 }
 
-function renderAdapterSource(className) {
+export function renderAdapterSource(className) {
   return `extends Node
 
 ## Game-owned adapter scaffold for godot-agent-play (${className}). It owns every game rule:
@@ -364,7 +364,7 @@ class IdlePolicy extends RefCounted:
 `;
 }
 
-function renderReadme(className) {
+export function renderReadme(className) {
   const fence = "```";
   return `# ${className} scaffold
 

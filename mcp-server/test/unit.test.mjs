@@ -1,18 +1,52 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import {
+  ADDON_MANIFEST_FILE,
+  AddonError,
+  inspectInstalledAddon,
+  updateInstalledAddon,
+} from "../src/addon.js";
+import {
   CliError,
   PACKAGE_ROOT,
   formatInstallInstructions,
+  formatUpdateAddonInstructions,
   installAddon,
   parseCliArgs,
   resolveGodotPath,
+  updateAddon,
+  usage,
 } from "../src/cli.js";
 import { buildClientConfig, CLI_PATH, CLIENT_NAMES, SERVER_KEY } from "../src/clients.js";
+import {
+  checkAddon,
+  checkBridgeTarget,
+  checkExportPresets,
+  checkGodotExecutable,
+  checkNodeVersion,
+  checkProject,
+  checkReplayDirectory,
+  checkReplayGitIgnore,
+  checkRuntimeLauncher,
+  formatDoctorReport,
+  parseGodotVersionOutput,
+  runDoctor,
+} from "../src/doctor.js";
+import { isPathIgnored } from "../src/ignore.js";
+import { formatInitInstructions, initProject } from "../src/init.js";
 import {
   OLDEST_REPLAY_SCHEMA_VERSION,
   PROTOCOL_VERSION,
@@ -2638,4 +2672,1012 @@ test("formatters render human-readable and JUnit output", () => {
   });
   assert.match(escaped, /name="a&amp;b"/);
   assert.match(escaped, /message="bad &lt;tag&gt; &amp; &quot;quote&quot;"/);
+});
+
+test("cli help lists all commands, diagnostics, verify-replay and replay-diff options", () => {
+  const help = usage();
+  for (const command of [
+    "doctor --project",
+    "init [--project",
+    "verify-replay <name|path>",
+    "config --client",
+    "init-adapter",
+    "install-addon",
+    "update-addon",
+    "replay-diff <a.json> <b.json>",
+  ]) {
+    assert.ok(help.includes(command), `usage should mention ${command}`);
+  }
+  assert.match(help, /--schema <path>/);
+  assert.match(help, /--strict-audit/);
+  assert.match(help, /--json/);
+  assert.match(help, /agent_play_install\.json/);
+});
+
+test("cli parses doctor options and rejects invalid invocations", () => {
+  const cwd = tempDir("gap-doctor-cli-");
+  const fromEnv = parseCliArgs(["doctor", "--project", "game"], {
+    cwd,
+    env: {
+      AGENT_PLAY_ADAPTER: "res://AgentPlay/Env.gd",
+      GODOT_BIN: "env-godot",
+    },
+  });
+  assert.equal(fromEnv.command, "doctor");
+  assert.equal(fromEnv.projectDir, join(cwd, "game"));
+  assert.equal(fromEnv.adapterPath, "res://AgentPlay/Env.gd");
+  assert.equal(fromEnv.runtimePath, "");
+  assert.equal(fromEnv.bridgeScene, "");
+  assert.equal(fromEnv.godotPath, "env-godot");
+  assert.equal(fromEnv.replaysDir, join(cwd, "game", ".agent-play", "replays"));
+  assert.deepEqual(fromEnv.godotArgs, []);
+  assert.equal(fromEnv.json, false);
+
+  const full = parseCliArgs(
+    [
+      "doctor",
+      "game",
+      "--bridge-scene",
+      "res://AgentPlay/Bridge.tscn",
+      "--godot",
+      "/opt/godot",
+      "--replays-dir",
+      "replays",
+      "--godot-arg=--fixed-fps",
+      "--godot-arg",
+      "60",
+      "--json",
+    ],
+    { cwd, env: {} },
+  );
+  assert.equal(full.projectDir, join(cwd, "game"));
+  assert.equal(full.bridgeScene, "res://AgentPlay/Bridge.tscn");
+  assert.equal(full.adapterPath, "");
+  assert.equal(full.godotPath, "/opt/godot");
+  assert.equal(full.replaysDir, join(cwd, "replays"));
+  assert.deepEqual(full.godotArgs, ["--fixed-fps", "60"]);
+  assert.equal(full.json, true);
+
+  const envReplays = parseCliArgs(["doctor", "--adapter", "res://A.gd"], {
+    cwd,
+    env: { AGENT_PLAY_REPLAYS_DIR: "env-replays" },
+  });
+  assert.equal(envReplays.replaysDir, join(cwd, "env-replays"));
+  assert.deepEqual(parseCliArgs(["doctor", "--help"], { cwd, env: {} }), { command: "help" });
+
+  assert.throws(
+    () => parseCliArgs(["doctor"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Provide --adapter/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      parseCliArgs(
+        ["doctor", "--adapter", "res://A.gd", "--bridge-scene", "res://B.tscn"],
+        { cwd, env: {} },
+      ),
+    (error) => error instanceof CliError && /mutually exclusive/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["doctor", "--bogus"], { cwd, env: { AGENT_PLAY_ADAPTER: "res://A.gd" } }),
+    (error) => error instanceof CliError && /Unknown doctor option: --bogus/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["doctor", "--project"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /requires a value/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["doctor", "a", "b"], { cwd, env: { AGENT_PLAY_ADAPTER: "res://A.gd" } }),
+    (error) => error instanceof CliError && /Unexpected argument: b/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      parseCliArgs(["doctor", "one", "--project", "two"], {
+        cwd,
+        env: { AGENT_PLAY_ADAPTER: "res://A.gd" },
+      }),
+    (error) => error instanceof CliError && /specified more than once/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["doctor", "--adapter", "AgentPlay/A.gd"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /must be a res:\/\/ path/.test(error.message),
+  );
+});
+
+test("cli parses init options and rejects invalid invocations", () => {
+  const cwd = tempDir("gap-init-cli-");
+  assert.deepEqual(parseCliArgs(["init"], { cwd, env: {} }), {
+    command: "init",
+    projectDir: cwd,
+    client: "generic",
+    name: "GameAdapter",
+    force: false,
+    json: false,
+  });
+  assert.deepEqual(
+    parseCliArgs(
+      ["init", "--project", "game", "--client", "claude", "--name", "PlayerAdapter", "--force", "--json"],
+      { cwd, env: {} },
+    ),
+    {
+      command: "init",
+      projectDir: join(cwd, "game"),
+      client: "claude-code",
+      name: "PlayerAdapter",
+      force: true,
+      json: true,
+    },
+  );
+  const positional = parseCliArgs(["init", "game", "--client=vscode", "--name=PlayerAdapter"], {
+    cwd,
+    env: {},
+  });
+  assert.equal(positional.projectDir, join(cwd, "game"));
+  assert.equal(positional.client, "vscode");
+  assert.equal(positional.name, "PlayerAdapter");
+  assert.deepEqual(parseCliArgs(["init", "--help"], { cwd, env: {} }), { command: "help" });
+
+  assert.throws(
+    () => parseCliArgs(["init", "--client", "nope"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Unknown client 'nope'/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["init", "--bogus"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Unknown init option: --bogus/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["init", "--project"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /requires a value/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["init", "a", "b"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Unexpected argument: b/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["init", "--name"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /requires a value/.test(error.message),
+  );
+});
+
+test("cli parses update-addon options and rejects invalid invocations", () => {
+  const cwd = tempDir("gap-update-cli-");
+  assert.deepEqual(parseCliArgs(["update-addon", "game"], { cwd, env: {} }), {
+    command: "update-addon",
+    projectDir: join(cwd, "game"),
+    version: "",
+    check: false,
+    dryRun: false,
+    json: false,
+  });
+  assert.deepEqual(
+    parseCliArgs(
+      ["update-addon", "--project", "game", "--version", "0.1.0", "--dry-run", "--json"],
+      { cwd, env: {} },
+    ),
+    {
+      command: "update-addon",
+      projectDir: join(cwd, "game"),
+      version: "0.1.0",
+      check: false,
+      dryRun: true,
+      json: true,
+    },
+  );
+  assert.equal(
+    parseCliArgs(["update-addon", "game", "--version=0.1.0", "--check"], { cwd, env: {} }).check,
+    true,
+  );
+  assert.deepEqual(parseCliArgs(["update-addon", "--help"], { cwd, env: {} }), { command: "help" });
+
+  assert.throws(
+    () => parseCliArgs(["update-addon"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /requires a Godot project/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["update-addon", "game", "--version"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /requires a value/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["update-addon", "game", "--version", "1.2"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Invalid --version/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["update-addon", "game", "--bogus"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Unknown update-addon option/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["update-addon", "game", "--check", "--dry-run"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /either --check or --dry-run/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["update-addon", "a", "b"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Unexpected argument: b/.test(error.message),
+  );
+});
+
+test("ignore matcher covers the documented .gitignore and export patterns", () => {
+  assert.equal(isPathIgnored(".agent-play/replays", ".agent-play/\n"), true);
+  assert.equal(isPathIgnored(".agent-play/replays", ".agent-play\n"), true);
+  assert.equal(isPathIgnored(".agent-play/replays", "/.agent-play/\n"), true);
+  assert.equal(isPathIgnored(".agent-play/replays", "node_modules/\n!replays\n"), false);
+  assert.equal(isPathIgnored("replays", ".agent-play/\n"), false);
+  assert.equal(isPathIgnored("AgentPlay/GameAdapter.gd", "AgentPlay/*"), true);
+  assert.equal(isPathIgnored("addons/agent_play/agent_play_bridge.gd", "res://addons/agent_play/*"), true);
+  assert.equal(isPathIgnored("other/AgentPlay/GameAdapter.gd", "AgentPlay/*"), false);
+});
+
+test("doctor Node.js and Godot checks cover pass and fail branches", () => {
+  assert.equal(checkNodeVersion("22.0.0").status, "ok");
+  assert.equal(checkNodeVersion("v24.22.3").status, "ok");
+  const oldNode = checkNodeVersion("20.19.0");
+  assert.equal(oldNode.status, "fail");
+  assert.match(oldNode.message, /older than the required 22/);
+  assert.match(oldNode.fix, /Node\.js 22/);
+  const invalidNode = checkNodeVersion("not-a-version");
+  assert.equal(invalidNode.status, "fail");
+  assert.match(invalidNode.fix, /Node\.js 22/);
+
+  const parsed = parseGodotVersionOutput("WARNING: ignored\n4.8.stable.mono.official.6b1d9928d\n");
+  assert.equal(parsed.line, "4.8.stable.mono.official.6b1d9928d");
+  assert.equal(parsed.major, 4);
+  assert.equal(parsed.minor, 8);
+  assert.equal(parseGodotVersionOutput("3.5.stable").major, 3);
+  assert.equal(parseGodotVersionOutput("no version here"), null);
+
+  const fakeSpawn = (result) => () => result;
+  const ok = checkGodotExecutable({
+    godotPath: "fake-godot",
+    spawnSyncImpl: fakeSpawn({ status: 0, stdout: "4.8.stable.mono.official.6b1d9928d\n", stderr: "" }),
+  });
+  assert.equal(ok.status, "ok");
+  assert.match(ok.message, /4\.8\.stable/);
+
+  const old = checkGodotExecutable({
+    godotPath: "fake-godot",
+    spawnSyncImpl: fakeSpawn({ status: 0, stdout: "4.2.2.stable.official\n", stderr: "" }),
+  });
+  assert.equal(old.status, "fail");
+  assert.match(old.message, /older than the supported 4\.3 floor/);
+  assert.match(old.fix, /4\.3 or newer/);
+
+  const missing = checkGodotExecutable({
+    godotPath: "missing-godot",
+    spawnSyncImpl: fakeSpawn({ error: Object.assign(new Error("not found"), { code: "ENOENT" }) }),
+  });
+  assert.equal(missing.status, "fail");
+  assert.match(missing.message, /Godot executable not found/);
+  assert.match(missing.fix, /--godot/);
+  assert.match(missing.fix, /GODOT_BIN/);
+
+  const failed = checkGodotExecutable({
+    godotPath: "fake-godot",
+    spawnSyncImpl: fakeSpawn({ status: 1, stdout: "", stderr: "boom\n" }),
+  });
+  assert.equal(failed.status, "fail");
+  assert.match(failed.message, /--version failed/);
+  assert.match(failed.fix, /console executable/);
+
+  const garbled = checkGodotExecutable({
+    godotPath: "fake-godot",
+    spawnSyncImpl: fakeSpawn({ status: 0, stdout: "huh\n", stderr: "" }),
+  });
+  assert.equal(garbled.status, "fail");
+  assert.match(garbled.message, /Could not read a Godot version/);
+  assert.equal(checkGodotExecutable({ godotPath: "", spawnSyncImpl: fakeSpawn({}) }).status, "fail");
+});
+
+test("doctor project, adapter, bridge scene and runtime checks report concrete fixes", () => {
+  const projectDir = tempDir("gap-doctor-targets-");
+  const missingProject = checkProject(projectDir);
+  assert.equal(missingProject.status, "fail");
+  assert.match(missingProject.fix, /--project/);
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  assert.equal(checkProject(projectDir).status, "ok");
+
+  const missingAdapter = checkBridgeTarget({
+    projectDir,
+    adapterPath: "res://AgentPlay/GameAdapter.gd",
+  });
+  assert.equal(missingAdapter.id, "adapter");
+  assert.equal(missingAdapter.status, "fail");
+  assert.match(missingAdapter.message, /Adapter script not found/);
+  assert.match(missingAdapter.fix, /init|init-adapter/);
+  mkdirSync(join(projectDir, "AgentPlay"), { recursive: true });
+  writeFileSync(join(projectDir, "AgentPlay", "GameAdapter.gd"), "extends Node\n");
+  assert.equal(
+    checkBridgeTarget({ projectDir, adapterPath: "res://AgentPlay/GameAdapter.gd" }).status,
+    "ok",
+  );
+  const escaped = checkBridgeTarget({ projectDir, adapterPath: "res://../outside.gd" });
+  assert.equal(escaped.status, "fail");
+  assert.match(escaped.message, /outside the project/);
+
+  const missingScene = checkBridgeTarget({
+    projectDir,
+    bridgeScene: "res://AgentPlay/Bridge.tscn",
+  });
+  assert.equal(missingScene.id, "bridge-scene");
+  assert.equal(missingScene.status, "fail");
+  assert.match(missingScene.message, /Bridge scene not found/);
+  assert.match(missingScene.fix, /Godot editor/);
+  assert.match(missingScene.fix, /scene -> New Scene|Scene -> New Scene/);
+  writeFileSync(join(projectDir, "AgentPlay", "Bridge.tscn"), "[gd_scene format=3]\n[node name='Bridge' type='Node']\n");
+  const wrongScene = checkBridgeTarget({ projectDir, bridgeScene: "res://AgentPlay/Bridge.tscn" });
+  assert.equal(wrongScene.status, "fail");
+  assert.match(wrongScene.message, /does not reference res:\/\/addons\/agent_play\/agent_play_bridge\.gd/);
+  writeFileSync(
+    join(projectDir, "AgentPlay", "Bridge.tscn"),
+    '[ext_resource type="Script" path="res://addons/agent_play/agent_play_bridge.gd" id="1"]\n',
+  );
+  assert.equal(
+    checkBridgeTarget({ projectDir, bridgeScene: "res://AgentPlay/Bridge.tscn" }).status,
+    "ok",
+  );
+
+  const missingRuntime = checkRuntimeLauncher({
+    projectDir,
+    adapterPath: "res://AgentPlay/GameAdapter.gd",
+    runtimePath: "res://addons/agent_play/agent_play_bridge_main.gd",
+  });
+  assert.equal(missingRuntime.status, "fail");
+  assert.match(missingRuntime.message, /Runtime launcher not found/);
+  assert.match(missingRuntime.fix, /install-addon/);
+  mkdirSync(join(projectDir, "addons", "agent_play"), { recursive: true });
+  writeFileSync(join(projectDir, "addons", "agent_play", "agent_play_bridge_main.gd"), "extends SceneTree\n");
+  assert.equal(
+    checkRuntimeLauncher({
+      projectDir,
+      adapterPath: "res://AgentPlay/GameAdapter.gd",
+      runtimePath: "res://addons/agent_play/agent_play_bridge_main.gd",
+    }).status,
+    "ok",
+  );
+  assert.equal(
+    checkRuntimeLauncher({ projectDir, adapterPath: "", runtimePath: "res://x.gd" }),
+    null,
+  );
+});
+
+test("doctor addon check reports missing, valid, stale and corrupt copies", () => {
+  const projectDir = tempDir("gap-doctor-addon-");
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  const optional = checkAddon({ projectDir });
+  assert.equal(optional.check.status, "ok");
+  assert.match(optional.check.message, /optional/);
+  assert.equal(optional.addon.present, false);
+  const required = checkAddon({
+    projectDir,
+    runtimePath: "res://addons/agent_play/agent_play_bridge_main.gd",
+  });
+  assert.equal(required.check.status, "fail");
+  assert.match(required.check.fix, /install-addon/);
+
+  installAddon({ projectDir, force: false });
+  assert.ok(existsSync(join(projectDir, "addons", "agent_play", ADDON_MANIFEST_FILE)));
+  const installed = inspectInstalledAddon(projectDir);
+  assert.equal(installed.valid, true);
+  assert.equal(installed.upToDate, true);
+  assert.equal(installed.installedVersion, SERVER_VERSION);
+  const ok = checkAddon({ projectDir });
+  assert.equal(ok.check.status, "ok");
+  assert.match(ok.check.message, /checksums and layout match/);
+
+  const manifestPath = join(projectDir, "addons", "agent_play", ADDON_MANIFEST_FILE);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  writeFileSync(manifestPath, `${JSON.stringify({ ...manifest, version: "0.0.1" }, null, 2)}\n`);
+  const stale = checkAddon({ projectDir });
+  assert.equal(stale.check.status, "fail");
+  assert.match(stale.check.message, /does not match the bundled server version/);
+  assert.match(stale.check.fix, /update-addon/);
+
+  installAddon({ projectDir, force: true });
+  writeFileSync(join(projectDir, "addons", "agent_play", "local-marker.txt"), "stale");
+  const corrupt = checkAddon({ projectDir });
+  assert.equal(corrupt.check.status, "fail");
+  assert.match(corrupt.check.message, /failed validation/);
+  assert.match(corrupt.check.message, /Unexpected addon file: local-marker\.txt/);
+  assert.match(corrupt.check.fix, /update-addon/);
+
+  const copyProject = tempDir("gap-doctor-addon-copy-");
+  writeFileSync(join(copyProject, "project.godot"), "config_version=5\n");
+  cpSync(join(PACKAGE_ROOT, "addons", "agent_play"), join(copyProject, "addons", "agent_play"), {
+    recursive: true,
+  });
+  const manualCopy = checkAddon({
+    projectDir: copyProject,
+    runtimePath: "res://addons/agent_play/agent_play_bridge_main.gd",
+  });
+  assert.equal(manualCopy.check.status, "warn");
+  assert.match(manualCopy.check.message, /match the bundled/);
+  assert.match(manualCopy.check.fix, /update-addon/);
+  assert.equal(manualCopy.addon.matchingBundledFiles, true);
+  const copiedBridge = join(copyProject, "addons", "agent_play", "agent_play_bridge.gd");
+  writeFileSync(copiedBridge, `${readFileSync(copiedBridge, "utf8")}\n# stale\n`);
+  const staleManualCopy = checkAddon({ projectDir: copyProject });
+  assert.equal(staleManualCopy.check.status, "fail");
+  assert.match(staleManualCopy.check.message, /failed validation/);
+});
+
+test("doctor replay, git-ignore and export checks cover pass, warn and fail branches", () => {
+  const projectDir = tempDir("gap-doctor-warnings-");
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  const replaysDir = join(projectDir, ".agent-play", "replays");
+  const notYet = checkReplayDirectory({ replaysDir });
+  assert.equal(notYet.status, "ok");
+  assert.match(notYet.message, /does not exist yet/);
+  assert.ok(!existsSync(replaysDir), "doctor must not create the replay directory");
+  mkdirSync(replaysDir, { recursive: true });
+  const writable = checkReplayDirectory({ replaysDir });
+  assert.equal(writable.status, "ok");
+  assert.equal(readdirSync(replaysDir).length, 0, "doctor must clean up its write probe");
+
+  const filePath = join(projectDir, "replay-file");
+  writeFileSync(filePath, "not a directory");
+  const notDirectory = checkReplayDirectory({ replaysDir: filePath });
+  assert.equal(notDirectory.status, "fail");
+  assert.match(notDirectory.fix, /--replays-dir/);
+  const blocked = checkReplayDirectory({ replaysDir: join(filePath, "replays") });
+  assert.equal(blocked.status, "fail");
+  assert.match(blocked.message, /not a directory/);
+
+  const missingIgnore = checkReplayGitIgnore({ projectDir, replaysDir });
+  assert.equal(missingIgnore.status, "warn");
+  assert.match(missingIgnore.message, /not ignored/);
+  assert.match(missingIgnore.fix, /init --project/);
+  writeFileSync(join(projectDir, ".gitignore"), ".agent-play/\n");
+  assert.equal(checkReplayGitIgnore({ projectDir, replaysDir }).status, "ok");
+
+  const customReplays = join(projectDir, "my-replays", "nested");
+  const customWarn = checkReplayGitIgnore({ projectDir, replaysDir: customReplays });
+  assert.equal(customWarn.status, "warn");
+  assert.match(customWarn.fix, /my-replays\//);
+  mkdirSync(join(projectDir, ".git", "info"), { recursive: true });
+  writeFileSync(join(projectDir, ".git", "info", "exclude"), "my-replays/\n");
+  assert.equal(checkReplayGitIgnore({ projectDir, replaysDir: customReplays }).status, "ok");
+
+  const outside = checkReplayGitIgnore({
+    projectDir,
+    replaysDir: join(tempDir("gap-doctor-outside-"), "replays"),
+  });
+  assert.equal(outside.status, "ok");
+  assert.match(outside.message, /outside the project/);
+  assert.equal(checkReplayGitIgnore({ projectDir, replaysDir: projectDir }).status, "warn");
+
+  const noPresets = checkExportPresets({ projectDir });
+  assert.equal(noPresets.status, "warn");
+  assert.match(noPresets.message, /No export_presets\.cfg/);
+  assert.match(noPresets.message, /AgentPlay\/\*/);
+  const presetsPath = join(projectDir, "export_presets.cfg");
+  writeFileSync(
+    presetsPath,
+    ['[preset.0]', 'name="Windows"', 'exclude_filter="AgentPlay/*"', ""].join("\n"),
+  );
+  assert.equal(checkExportPresets({ projectDir }).status, "ok");
+  const missingAddonExclusion = checkExportPresets({ projectDir, addonPresent: true });
+  assert.equal(missingAddonExclusion.status, "warn");
+  assert.match(missingAddonExclusion.message, /preset\(s\) 0/);
+  assert.match(missingAddonExclusion.message, /addons\/agent_play\/\*/);
+  writeFileSync(
+    presetsPath,
+    [
+      "[preset.0]",
+      'exclude_filter="AgentPlay/*,addons/agent_play/*"',
+      "[preset.1]",
+      'exclude_filter="AgentPlay/*"',
+      "",
+    ].join("\n"),
+  );
+  const oneMissing = checkExportPresets({ projectDir, addonPresent: true });
+  assert.equal(oneMissing.status, "warn");
+  assert.match(oneMissing.message, /preset\(s\) 1/);
+  assert.doesNotMatch(oneMissing.message, /preset\(s\) 0/);
+  writeFileSync(
+    presetsPath,
+    [
+      "[preset.0]",
+      'exclude_filter="AgentPlay/*,addons/agent_play/*"',
+      "[preset.1]",
+      'exclude_filter="res://AgentPlay/*,addons/agent_play/*"',
+      "",
+    ].join("\n"),
+  );
+  assert.equal(checkExportPresets({ projectDir, addonPresent: true }).status, "ok");
+});
+
+test("runDoctor succeeds with a valid bridge manifest and formats tools, policies and scenarios", async () => {
+  const projectDir = tempDir("gap-doctor-run-");
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  mkdirSync(join(projectDir, "AgentPlay"), { recursive: true });
+  writeFileSync(join(projectDir, "AgentPlay", "GameAdapter.gd"), "extends Node\n");
+  writeFileSync(join(projectDir, ".gitignore"), ".agent-play/\n");
+  let bridgeClosed = false;
+  let receivedOptions = null;
+  const fakeBridge = {
+    request: async (command) => {
+      assert.equal(command, "manifest");
+      return { manifest: FIXTURE_MANIFEST };
+    },
+    close: async () => {
+      bridgeClosed = true;
+    },
+  };
+  const result = await runDoctor(
+    {
+      projectDir,
+      godotPath: "fake-godot",
+      adapterPath: "res://AgentPlay/GameAdapter.gd",
+      runtimePath: "",
+      bridgeScene: "",
+      replaysDir: join(projectDir, ".agent-play", "replays"),
+      godotArgs: [],
+    },
+    {
+      nodeVersion: "24.0.0",
+      spawnSyncImpl: () => ({ status: 0, stdout: "4.8.stable.mono.official.6b1d9928d\n", stderr: "" }),
+      bridgeFactory: (options) => {
+        receivedOptions = options;
+        return fakeBridge;
+      },
+    },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.command, "doctor");
+  assert.equal(result.mode, "adapter");
+  assert.equal(bridgeClosed, true);
+  assert.equal(receivedOptions.adapterPath, "res://AgentPlay/GameAdapter.gd");
+  assert.equal(result.summary.fail, 0);
+  assert.equal(result.summary.ok >= 8, true);
+  assert.equal(result.summary.warn, 1);
+  const byId = Object.fromEntries(result.checks.map((check) => [check.id, check]));
+  assert.equal(byId.node.status, "ok");
+  assert.equal(byId.godot.status, "ok");
+  assert.equal(byId.project.status, "ok");
+  assert.equal(byId.adapter.status, "ok");
+  assert.equal(byId.addon.status, "ok");
+  assert.equal(byId.bridge.status, "ok");
+  assert.equal(byId.replays.status, "ok");
+  assert.equal(byId["git-ignore"].status, "ok");
+  assert.equal(byId.export.status, "warn");
+  assert.deepEqual(result.bridge.tools, [
+    "reset",
+    "observe",
+    "step",
+    "run_until",
+    "list_scenarios",
+    "save_replay",
+    "load_replay",
+  ]);
+  assert.deepEqual(result.bridge.policies, ["chase_attack", "idle"]);
+  assert.deepEqual(result.bridge.scenarios, ["idle-2s"]);
+
+  const report = formatDoctorReport(result);
+  assert.match(report, /\[ok\]   Node\.js:/);
+  assert.match(report, /\[warn\] Export presets:/);
+  assert.match(report, /Tools \(7\): reset, observe, step/);
+  assert.match(report, /Policies \(2\): chase_attack, idle/);
+  assert.match(report, /Scenarios \(1\): idle-2s/);
+  assert.match(report, /Summary: \d+ ok, 1 warning\(s\), 0 failure\(s\)/);
+  assert.match(report, /Doctor passed with warnings/);
+});
+
+test("runDoctor reports bridge manifest failures and skips the handshake when prerequisites fail", async () => {
+  const projectDir = tempDir("gap-doctor-fail-");
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  mkdirSync(join(projectDir, "AgentPlay"), { recursive: true });
+  writeFileSync(join(projectDir, "AgentPlay", "GameAdapter.gd"), "extends Node\n");
+  writeFileSync(join(projectDir, ".gitignore"), ".agent-play/\n");
+  const baseOptions = {
+    projectDir,
+    godotPath: "fake-godot",
+    adapterPath: "res://AgentPlay/GameAdapter.gd",
+    runtimePath: "",
+    bridgeScene: "",
+    replaysDir: join(projectDir, ".agent-play", "replays"),
+    godotArgs: [],
+  };
+  const deps = {
+    nodeVersion: "24.0.0",
+    spawnSyncImpl: () => ({ status: 0, stdout: "4.8.stable.official\n", stderr: "" }),
+  };
+  const brokenProtocol = await runDoctor(baseOptions, {
+    ...deps,
+    bridgeFactory: () => ({
+      request: async () => ({ manifest: { ...FIXTURE_MANIFEST, protocolVersion: 2 } }),
+      close: async () => {},
+    }),
+  });
+  assert.equal(brokenProtocol.ok, false);
+  const bridgeFail = brokenProtocol.checks.find((check) => check.id === "bridge");
+  assert.equal(bridgeFail.status, "fail");
+  assert.match(bridgeFail.message, /protocolVersion 2 is not supported/);
+  assert.match(bridgeFail.fix, /protocolVersion to 1/);
+  assert.equal(brokenProtocol.bridge.ready, false);
+  const failureReport = formatDoctorReport(brokenProtocol);
+  assert.match(failureReport, /\[fail\] Bridge handshake:/);
+  assert.match(failureReport, /Fix: Set protocolVersion to 1/);
+  assert.match(failureReport, /Doctor found failures/);
+
+  let bridgeCalled = false;
+  const noAdapter = await runDoctor(
+    { ...baseOptions, adapterPath: "res://AgentPlay/Missing.gd" },
+    {
+      ...deps,
+      bridgeFactory: () => {
+        bridgeCalled = true;
+        throw new Error("should not be called");
+      },
+    },
+  );
+  assert.equal(noAdapter.ok, false);
+  assert.equal(bridgeCalled, false);
+  const adapterFail = noAdapter.checks.find((check) => check.id === "adapter");
+  assert.equal(adapterFail.status, "fail");
+  assert.match(adapterFail.fix, /init --project|init-adapter/);
+  const skippedBridge = noAdapter.checks.find((check) => check.id === "bridge");
+  assert.equal(skippedBridge.status, "fail");
+  assert.match(skippedBridge.message, /skipped because earlier checks failed: adapter/);
+
+  const noGodot = await runDoctor(baseOptions, {
+    nodeVersion: "24.0.0",
+    spawnSyncImpl: () => ({
+      error: Object.assign(new Error("not found"), { code: "ENOENT" }),
+    }),
+    bridgeFactory: () => {
+      throw new Error("should not be called");
+    },
+  });
+  assert.equal(noGodot.ok, false);
+  const godotFail = noGodot.checks.find((check) => check.id === "godot");
+  assert.equal(godotFail.status, "fail");
+  assert.match(godotFail.fix, /--godot/);
+  assert.match(noGodot.checks.find((check) => check.id === "bridge").message, /skipped/);
+});
+
+test("doctor CLI prints JSON failures and exits non-zero without spawning a bridge", () => {
+  const binPath = join(PACKAGE_ROOT, "mcp-server", "bin", "godot-agent-play.js");
+  const projectDir = tempDir("gap-doctor-bin-");
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  const missingGodot = join(projectDir, "missing-godot.exe");
+  const result = spawnSync(
+    process.execPath,
+    [
+      binPath,
+      "doctor",
+      "--project",
+      projectDir,
+      "--adapter",
+      "res://AgentPlay/Missing.gd",
+      "--godot",
+      missingGodot,
+      "--json",
+    ],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stderr, "");
+  const parsed = JSON.parse(result.stdout);
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.command, "doctor");
+  assert.equal(parsed.summary.fail >= 2, true);
+  const byId = Object.fromEntries(parsed.checks.map((check) => [check.id, check]));
+  assert.equal(byId.godot.status, "fail");
+  assert.match(byId.godot.fix, /--godot/);
+  assert.equal(byId.adapter.status, "fail");
+  assert.match(byId.adapter.fix, /init --project|init-adapter/);
+  assert.equal(byId.bridge.status, "fail");
+  assert.match(byId.bridge.message, /skipped/);
+  assert.equal(byId.export.status, "warn");
+  assert.deepEqual(
+    readdirSync(projectDir).sort(),
+    ["project.godot"],
+    "doctor should not leave probe files in the project",
+  );
+});
+
+test("init writes adapter, editor steps, client snippet and .gitignore without overwriting", () => {
+  const projectDir = tempDir("gap-init-");
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  writeFileSync(join(projectDir, ".gitignore"), "node_modules/");
+  const result = initProject({ projectDir, client: "copilot", force: false });
+  assert.equal(result.ok, true);
+  assert.equal(result.command, "init");
+  assert.equal(result.adapterName, "GameAdapter");
+  assert.equal(result.adapterPath, "res://AgentPlay/GameAdapter.gd");
+  assert.equal(result.client, "copilot");
+  assert.equal(result.targetDir, join(projectDir, "AgentPlay"));
+  assert.deepEqual(readdirSync(result.targetDir).sort(), [
+    "GameAdapter.gd",
+    "README.md",
+    "mcp-client-config.json",
+  ]);
+  assert.ok(!readdirSync(result.targetDir).some((name) => name.endsWith(".tscn")));
+  const adapter = readFileSync(join(result.targetDir, "GameAdapter.gd"), "utf8");
+  assert.match(adapter, /^extends Node\n/);
+  assert.match(adapter, /# TODO: reset all gameplay state deterministically/);
+  assert.match(adapter, /"name": "my_game"/);
+  const readme = readFileSync(join(result.targetDir, "README.md"), "utf8");
+  assert.match(readme, /Scene -> New Scene/);
+  assert.match(readme, /res:\/\/addons\/agent_play\/agent_play_bridge\.gd/);
+  assert.match(readme, /res:\/\/AgentPlay\/Bridge\.tscn/);
+  assert.match(readme, /mcp-client-config\.json/);
+  assert.match(readme, /godot-agent-play doctor --project/);
+  const clientConfig = JSON.parse(readFileSync(result.clientConfig.path, "utf8"));
+  const server = clientConfig.mcpServers[SERVER_KEY];
+  assert.equal(server.type, "stdio");
+  assert.equal(server.command, process.execPath);
+  assert.deepEqual(server.args, [
+    CLI_PATH,
+    "--project",
+    projectDir,
+    "--adapter",
+    "res://AgentPlay/GameAdapter.gd",
+  ]);
+  assert.equal(readFileSync(join(projectDir, ".gitignore"), "utf8"), "node_modules/\n.agent-play/\n");
+  assert.equal(result.gitIgnore.action, "appended");
+  assert.equal(result.files.find((file) => file.kind === "adapter").action, "created");
+  assert.match(formatInitInstructions(result), /Initialized godot-agent-play/);
+  assert.match(formatInitInstructions(result), /doctor --project/);
+
+  writeFileSync(join(result.targetDir, "GameAdapter.gd"), "# local edit");
+  const conflict = () => initProject({ projectDir, client: "copilot", force: false });
+  assert.throws(
+    conflict,
+    (error) => error instanceof ScaffoldError && /Refusing to overwrite existing files/.test(error.message),
+  );
+  assert.equal(readFileSync(join(result.targetDir, "GameAdapter.gd"), "utf8"), "# local edit");
+  const forced = initProject({ projectDir, client: "copilot", force: true });
+  assert.match(readFileSync(join(result.targetDir, "GameAdapter.gd"), "utf8"), /# TODO:/);
+  assert.equal(forced.gitIgnore.action, "present");
+  assert.equal(forced.files.find((file) => file.kind === "adapter").action, "overwritten");
+
+  const presentProject = tempDir("gap-init-present-");
+  writeFileSync(join(presentProject, "project.godot"), "config_version=5\n");
+  writeFileSync(join(presentProject, ".gitignore"), ".agent-play/\n");
+  const codex = initProject({ projectDir: presentProject, client: "codex" });
+  assert.equal(codex.client, "codex");
+  assert.equal(codex.clientConfig.path, join(presentProject, "AgentPlay", "mcp-client-config.toml"));
+  assert.match(readFileSync(codex.clientConfig.path, "utf8"), /^\[mcp_servers\.godot-agent-play\]/);
+  assert.equal(codex.gitIgnore.action, "present");
+  assert.equal(readFileSync(join(presentProject, ".gitignore"), "utf8"), ".agent-play/\n");
+
+  const freshProject = tempDir("gap-init-fresh-");
+  writeFileSync(join(freshProject, "project.godot"), "config_version=5\n");
+  const generic = initProject({ projectDir: freshProject });
+  assert.equal(generic.client, "generic");
+  assert.equal(generic.gitIgnore.action, "created");
+  assert.equal(readFileSync(join(freshProject, ".gitignore"), "utf8"), ".agent-play/\n");
+  const genericConfig = JSON.parse(readFileSync(generic.clientConfig.path, "utf8"));
+  assert.equal(genericConfig.mcpServers[SERVER_KEY].type, undefined);
+  const human = formatInitInstructions(generic);
+  assert.match(human, /created \.agent-play\/ in/);
+  assert.match(human, /doctor --project/);
+});
+
+test("init validates the project, adapter name and client", () => {
+  const notProject = tempDir("gap-init-not-project-");
+  assert.throws(
+    () => initProject({ projectDir: notProject }),
+    (error) => error instanceof ScaffoldError && /Not a Godot project/.test(error.message),
+  );
+  const projectDir = tempDir("gap-init-errors-");
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  for (const name of ["1Bad", "Bad Name", "class", ""]) {
+    assert.throws(
+      () => initProject({ projectDir, name }),
+      (error) => error instanceof ScaffoldError && /Invalid adapter name/.test(error.message),
+    );
+  }
+  assert.throws(
+    () => initProject({ projectDir, client: "nope" }),
+    (error) => error instanceof ScaffoldError && /Unknown client 'nope'/.test(error.message),
+  );
+  assert.ok(!existsSync(join(projectDir, "AgentPlay")));
+});
+
+test("init CLI prints next steps and structured JSON errors", () => {
+  const binPath = join(PACKAGE_ROOT, "mcp-server", "bin", "godot-agent-play.js");
+  const projectDir = tempDir("gap-init-bin-");
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  const ok = spawnSync(
+    process.execPath,
+    [binPath, "init", "--project", projectDir, "--client", "vscode", "--json"],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.stderr, "");
+  const parsed = JSON.parse(ok.stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.command, "init");
+  assert.equal(parsed.client, "vscode");
+  assert.ok(existsSync(join(projectDir, "AgentPlay", "GameAdapter.gd")));
+  assert.equal(readFileSync(join(projectDir, ".gitignore"), "utf8"), ".agent-play/\n");
+
+  const again = spawnSync(
+    process.execPath,
+    [binPath, "init", "--project", projectDir, "--client", "vscode", "--json"],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(again.status, 1);
+  assert.equal(again.stderr, "");
+  const againJson = JSON.parse(again.stdout);
+  assert.equal(againJson.ok, false);
+  assert.match(againJson.error, /--force/);
+
+  const notProject = tempDir("gap-init-bin-empty-");
+  const failed = spawnSync(process.execPath, [binPath, "init", "--project", notProject, "--json"], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.equal(failed.status, 1);
+  const failedJson = JSON.parse(failed.stdout);
+  assert.equal(failedJson.ok, false);
+  assert.match(failedJson.error, /Not a Godot project/);
+});
+
+test("install-addon records a manifest and update-addon validates and repairs atomically", () => {
+  const projectDir = tempDir("gap-update-");
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  const installed = installAddon({ projectDir, force: false });
+  assert.equal(installed.version, SERVER_VERSION);
+  assert.ok(existsSync(join(installed.target, ADDON_MANIFEST_FILE)));
+  assert.match(formatInstallInstructions(installed), /update-addon/);
+  const clean = inspectInstalledAddon(projectDir);
+  assert.equal(clean.valid, true);
+  assert.equal(clean.upToDate, true);
+  assert.ok(clean.fileCount > 10);
+
+  const addonsDir = join(projectDir, "addons");
+  mkdirSync(join(addonsDir, "other_plugin"), { recursive: true });
+  writeFileSync(join(addonsDir, "other_plugin", "keep.txt"), "keep");
+  writeFileSync(join(addonsDir, "agent_play", "local-marker.txt"), "stale");
+  const bridgePath = join(addonsDir, "agent_play", "agent_play_bridge.gd");
+  writeFileSync(bridgePath, `${readFileSync(bridgePath, "utf8")}\n# tampered\n`);
+
+  const check = updateInstalledAddon({ projectDir, check: true });
+  assert.equal(check.ok, false);
+  assert.equal(check.action, "repair-needed");
+  assert.equal(check.updated, false);
+  assert.ok(existsSync(join(addonsDir, "agent_play", "local-marker.txt")));
+  assert.match(formatUpdateAddonInstructions(check), /Status: the installed copy needs repair/);
+
+  const dryRun = updateInstalledAddon({ projectDir, dryRun: true });
+  assert.equal(dryRun.ok, true);
+  assert.equal(dryRun.action, "would-repair");
+  assert.equal(dryRun.updated, false);
+  assert.ok(existsSync(join(addonsDir, "agent_play", "local-marker.txt")));
+  assert.match(formatUpdateAddonInstructions(dryRun), /Dry run: would atomically repair/);
+
+  const repaired = updateInstalledAddon({ projectDir });
+  assert.equal(repaired.ok, true);
+  assert.equal(repaired.updated, true);
+  assert.equal(repaired.action, "updated");
+  assert.equal(repaired.installedVersion, SERVER_VERSION);
+  assert.equal(repaired.after.valid, true);
+  assert.equal(repaired.after.upToDate, true);
+  assert.ok(!existsSync(join(addonsDir, "agent_play", "local-marker.txt")));
+  assert.equal(
+    readFileSync(bridgePath, "utf8"),
+    readFileSync(join(PACKAGE_ROOT, "addons", "agent_play", "agent_play_bridge.gd"), "utf8"),
+  );
+  assert.equal(readFileSync(join(addonsDir, "other_plugin", "keep.txt"), "utf8"), "keep");
+  assert.deepEqual(repaired.preservedAddons, ["other_plugin"]);
+  assert.deepEqual(
+    readdirSync(addonsDir).sort(),
+    ["agent_play", "other_plugin"],
+    "atomic update must not leave staging or backup directories behind",
+  );
+  assert.match(formatUpdateAddonInstructions(repaired), /Updated atomically/);
+  assert.match(formatUpdateAddonInstructions(repaired), /Preserved unrelated addon folder\(s\): other_plugin/);
+
+  const again = updateInstalledAddon({ projectDir });
+  assert.equal(again.ok, true);
+  assert.equal(again.updated, false);
+  assert.equal(again.action, "up-to-date");
+  assert.equal(formatUpdateAddonInstructions(again).includes("Next steps"), true);
+
+  const manifestPath = join(addonsDir, "agent_play", ADDON_MANIFEST_FILE);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  writeFileSync(manifestPath, `${JSON.stringify({ ...manifest, version: "0.0.1" }, null, 2)}\n`);
+  const staleCheck = updateInstalledAddon({ projectDir, check: true });
+  assert.equal(staleCheck.ok, false);
+  assert.equal(staleCheck.action, "update-available");
+  assert.match(formatUpdateAddonInstructions(staleCheck), /update available \(0\.0\.1 ->/);
+  const updated = updateInstalledAddon({ projectDir });
+  assert.equal(updated.updated, true);
+  assert.equal(updated.before.installedVersion, "0.0.1");
+  assert.equal(updated.after.installedVersion, SERVER_VERSION);
+
+  assert.throws(
+    () => updateInstalledAddon({ projectDir, version: "9.9.9" }),
+    (error) => error instanceof AddonError && /not available offline/.test(error.message) && /bundles/.test(error.message),
+  );
+  assert.throws(
+    () => updateAddon({ projectDir, version: "9.9.9" }),
+    (error) => error instanceof CliError && /not available offline/.test(error.message),
+  );
+  assert.throws(
+    () => updateInstalledAddon({ projectDir: tempDir("gap-update-missing-") }),
+    (error) => error instanceof AddonError && /Not a Godot project/.test(error.message),
+  );
+
+  const emptyProject = tempDir("gap-update-not-installed-");
+  writeFileSync(join(emptyProject, "project.godot"), "config_version=5\n");
+  assert.throws(
+    () => updateInstalledAddon({ projectDir: emptyProject }),
+    (error) => error instanceof AddonError && /No addon installed/.test(error.message),
+  );
+
+  const invalidSource = tempDir("gap-update-bad-source-");
+  assert.throws(
+    () => updateInstalledAddon({ projectDir, sourceDir: invalidSource }),
+    (error) => error instanceof AddonError && /Bundled addon source is invalid/.test(error.message),
+  );
+  assert.equal(inspectInstalledAddon(projectDir).upToDate, true);
+});
+
+test("update-addon CLI covers --json, --check, --dry-run and version errors", () => {
+  const binPath = join(PACKAGE_ROOT, "mcp-server", "bin", "godot-agent-play.js");
+  const projectDir = tempDir("gap-update-bin-");
+  writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
+  installAddon({ projectDir, force: false });
+  mkdirSync(join(projectDir, "addons", "other_plugin"), { recursive: true });
+  writeFileSync(join(projectDir, "addons", "other_plugin", "keep.txt"), "keep");
+  writeFileSync(join(projectDir, "addons", "agent_play", "local-marker.txt"), "stale");
+
+  const check = spawnSync(process.execPath, [binPath, "update-addon", projectDir, "--check", "--json"], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.equal(check.status, 1);
+  assert.equal(check.stderr, "");
+  const checkJson = JSON.parse(check.stdout);
+  assert.equal(checkJson.ok, false);
+  assert.equal(checkJson.action, "repair-needed");
+  assert.equal(checkJson.updated, false);
+  assert.ok(existsSync(join(projectDir, "addons", "agent_play", "local-marker.txt")));
+
+  const updated = spawnSync(process.execPath, [binPath, "update-addon", projectDir, "--json"], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.equal(updated.status, 0, updated.stderr);
+  const updatedJson = JSON.parse(updated.stdout);
+  assert.equal(updatedJson.ok, true);
+  assert.equal(updatedJson.updated, true);
+  assert.equal(updatedJson.targetVersion, SERVER_VERSION);
+  assert.deepEqual(updatedJson.preservedAddons, ["other_plugin"]);
+  assert.ok(!existsSync(join(projectDir, "addons", "agent_play", "local-marker.txt")));
+  assert.ok(existsSync(join(projectDir, "addons", "other_plugin", "keep.txt")));
+
+  const upToDate = spawnSync(process.execPath, [binPath, "update-addon", projectDir, "--check", "--json"], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.equal(upToDate.status, 0, upToDate.stderr);
+  assert.equal(JSON.parse(upToDate.stdout).action, "up-to-date");
+
+  const dryRun = spawnSync(
+    process.execPath,
+    [binPath, "update-addon", "--project", projectDir, "--dry-run", "--json"],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(dryRun.status, 0, dryRun.stderr);
+  assert.equal(JSON.parse(dryRun.stdout).action, "up-to-date");
+
+  const wrongVersion = spawnSync(
+    process.execPath,
+    [binPath, "update-addon", projectDir, "--version", "9.9.9", "--json"],
+    { encoding: "utf8", windowsHide: true },
+  );
+  assert.equal(wrongVersion.status, 1);
+  const wrongJson = JSON.parse(wrongVersion.stdout);
+  assert.equal(wrongJson.ok, false);
+  assert.match(wrongJson.error, /not available offline/);
+
+  const human = spawnSync(process.execPath, [binPath, "update-addon", projectDir], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.equal(human.status, 0, human.stderr);
+  assert.match(human.stdout, /already up to date/);
+  assert.match(human.stdout, /Next steps:/);
 });
