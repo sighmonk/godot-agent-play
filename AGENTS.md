@@ -24,13 +24,19 @@ a small reference adapter and sandbox that exercises the full contract.
 
 | Component | Version |
 | --- | --- |
-| Godot | 4.8 .NET (on Windows use the console executable) |
-| .NET SDK | 10 |
-| Node.js | 22 or newer |
+| Godot | 4.8 .NET primary; 4.7 .NET compatibility (on Windows use the console executable) |
+| .NET SDK | 10 for Godot 4.8; 8 or newer for Godot 4.7 compatibility |
+| Node.js | 22 or newer (22 and 24 are tested) |
 
 Godot is not always on `PATH`. The MCP server resolves it from `GODOT_BIN`, `GODOT_PATH`, `GODOT`,
 then `C:\path\to\Godot_v4.8-stable_mono_win64_console.exe` on Windows, then `godot`.
 Set `GODOT_BIN` to the console executable when running Godot checks on Windows.
+
+Supported engines are Godot 4.8.x .NET (`net10.0`, primary) and Godot 4.7.x .NET (`net8.0`,
+compatibility). Godot 4.6 and older, GDScript-only projects and Godot 3.x are unsupported; GDScript
+support is tracked in #27. The repository csproj pins `Godot.NET.Sdk` `4.8.0` and `net10.0`; CI's
+`Compatibility` matrix retargets a checkout to `4.7.2`/`net8.0` for the Godot 4.7.2 jobs with Node
+22/24, and also runs Godot 4.8.0 with Node 24.
 
 ## Verify changes
 
@@ -88,8 +94,8 @@ godot --headless --path . res://Fixture/FixtureRunner.tscn -- --scenario=first-k
   `git status` before staging and stage explicit paths instead of `git add -A`.
 - **Dependencies.** `mcp-server` stays dependency-free (Node built-ins and `node:test` only). Do not
   add npm or NuGet dependencies without asking.
-- **Toolchain pins.** Keep `Godot.NET.Sdk/4.8.0`, `net10.0` and Node 22+; do not upgrade them
-  unasked.
+- **Toolchain pins.** Keep `Godot.NET.Sdk/4.8.0`, `net10.0` for the primary build, the Godot
+  4.7.2/`net8.0` compatibility matrix and Node 22+; do not upgrade them unasked.
 - **C# style.** Follow `.editorconfig`: file-scoped namespaces, nullable enabled, `_camelCase` private
   fields, `I` prefix for interfaces. `Node`-derived classes must be `partial`.
 - **Scope.** Make the smallest change that solves the issue. Do not reformat, rename or fix
