@@ -66,6 +66,9 @@ export function buildServerInvocation(options) {
   if (options.replaysDir) {
     args.push("--replays-dir", options.replaysDir);
   }
+  for (const godotArg of options.godotArgs ?? []) {
+    args.push("--godot-arg", godotArg);
+  }
   return { command, args };
 }
 

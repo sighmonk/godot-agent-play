@@ -17,6 +17,7 @@ export class AgentPlayBridge {
     this.projectDir = options.projectDir;
     this.godotPath = options.godotPath;
     this.bridgeScene = options.bridgeScene;
+    this.godotArgs = Array.isArray(options.godotArgs) ? options.godotArgs.slice() : [];
     this.verbose = Boolean(options.verbose);
     this.child = null;
     this.ready = null;
@@ -57,7 +58,7 @@ export class AgentPlayBridge {
     this.outputTail = [];
     const child = spawn(
       this.godotPath,
-      ["--headless", "--path", this.projectDir, this.bridgeScene],
+      ["--headless", "--path", this.projectDir, ...this.godotArgs, this.bridgeScene],
       {
         cwd: this.projectDir,
         stdio: ["pipe", "pipe", "pipe"],
