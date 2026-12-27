@@ -5,6 +5,13 @@ extends RefCounted
 ## platforms and Godot versions.
 
 const MAX_EXACT_INTEGER := 9007199254740992.0
+const QUOTE_CACHE_LIMIT := 512
+const QUOTE_CACHE_MAX_LENGTH := 64
+
+static var _quote_cache: Dictionary = {}
+static var _control_regex: RegEx = null
+static var _track_non_finite := false
+static var _non_finite_found := false
 
 static func encode(value) -> String:
 	match typeof(value):
@@ -26,26 +33,89 @@ static func encode(value) -> String:
 		TYPE_ARRAY:
 			var parts := PackedStringArray()
 			for item in value:
-				parts.append(encode(item))
+				match typeof(item):
+					TYPE_FLOAT:
+						parts.append(number(item))
+					TYPE_INT:
+						parts.append(str(item))
+					TYPE_STRING:
+						parts.append(quote(item))
+					TYPE_BOOL:
+						parts.append("true" if item else "false")
+					TYPE_NIL:
+						parts.append("null")
+					TYPE_DICTIONARY, TYPE_ARRAY, TYPE_PACKED_STRING_ARRAY:
+						parts.append(encode(item))
+					_:
+						parts.append(quote(str(item)))
 			return "[" + ",".join(parts) + "]"
 		TYPE_DICTIONARY:
 			var parts := PackedStringArray()
-			for key in value.keys():
-				parts.append(quote(str(key)) + ":" + encode(value[key]))
-			return "{" + ",".join(parts) + "}"
+			var index := 0
+			for key in value:
+				if index > 0:
+					parts.append(",")
+				index += 1
+				parts.append(quote(str(key)))
+				parts.append(":")
+				var item = value[key]
+				match typeof(item):
+					TYPE_FLOAT:
+						parts.append(number(item))
+					TYPE_INT:
+						parts.append(str(item))
+					TYPE_STRING:
+						parts.append(quote(item))
+					TYPE_BOOL:
+						parts.append("true" if item else "false")
+					TYPE_NIL:
+						parts.append("null")
+					TYPE_DICTIONARY, TYPE_ARRAY, TYPE_PACKED_STRING_ARRAY:
+						parts.append(encode(item))
+					_:
+						parts.append(quote(str(item)))
+			return "{" + "".join(parts) + "}"
 		_:
 			return quote(str(value))
 
+static func encode_checked(value) -> String:
+	_track_non_finite = true
+	_non_finite_found = false
+	var text := encode(value)
+	_track_non_finite = false
+	return "" if _non_finite_found else text
+
 static func quote(value: String) -> String:
-	var length := value.length()
-	var needs_escape := false
-	for i in range(length):
-		var code := value.unicode_at(i)
-		if code == 34 or code == 92 or code < 32:
-			needs_escape = true
-			break
-	if not needs_escape:
+	if value.length() <= QUOTE_CACHE_MAX_LENGTH:
+		var cached = _quote_cache.get(value)
+		if cached != null:
+			return cached
+		var quoted := _quote_uncached(value)
+		if _quote_cache.size() < QUOTE_CACHE_LIMIT:
+			_quote_cache[value] = quoted
+		return quoted
+	return _quote_uncached(value)
+
+static func _quote_uncached(value: String) -> String:
+	if _has_control_character(value):
+		return _quote_escaped_controls(value)
+	if value.find("\"") < 0 and value.find("\\") < 0:
 		return "\"" + value + "\""
+	return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+static func _has_control_character(value: String) -> bool:
+	if value.length() <= QUOTE_CACHE_MAX_LENGTH:
+		for i in range(value.length()):
+			if value.unicode_at(i) < 32:
+				return true
+		return false
+	if _control_regex == null:
+		_control_regex = RegEx.new()
+		_control_regex.compile("[\\x00-\\x1f]")
+	return _control_regex.search(value) != null
+
+static func _quote_escaped_controls(value: String) -> String:
+	var length := value.length()
 	var parts := PackedStringArray()
 	var start := 0
 	for i in range(length):
@@ -80,6 +150,8 @@ static func quote(value: String) -> String:
 
 static func number(value: float) -> String:
 	if not is_finite(value):
+		if _track_non_finite:
+			_non_finite_found = true
 		return "0"
 	if value == 0.0:
 		return "0"
@@ -128,12 +200,23 @@ static func has_non_finite_number(value) -> bool:
 			return not is_finite(value)
 		TYPE_ARRAY:
 			for item in value:
-				if has_non_finite_number(item):
-					return true
+				var kind := typeof(item)
+				if kind == TYPE_FLOAT:
+					if not is_finite(item):
+						return true
+				elif kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
+					if has_non_finite_number(item):
+						return true
 		TYPE_DICTIONARY:
-			for key in value.keys():
-				if has_non_finite_number(value[key]):
-					return true
+			for key in value:
+				var item = value[key]
+				var kind := typeof(item)
+				if kind == TYPE_FLOAT:
+					if not is_finite(item):
+						return true
+				elif kind == TYPE_ARRAY or kind == TYPE_DICTIONARY:
+					if has_non_finite_number(item):
+						return true
 	return false
 
 static func parse_text(text: String) -> Dictionary:

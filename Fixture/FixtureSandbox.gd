@@ -68,6 +68,16 @@ func _run_checks() -> void:
 	check(initial["texts"]["state"] == "Running", "state running at start")
 	var initial_json: String = str(initial["json"])
 	check(initial_json.contains("\"tick\":0"), "observation tick 0 json")
+	var initial_root = JSON.parse_string(initial_json)
+	check(
+		typeof(initial.get("view", null)) == TYPE_DICTIONARY
+		and typeof(initial_root) == TYPE_DICTIONARY
+		and float(initial["view"]["playerX"]) == float(initial_root["player"]["x"])
+		and float(initial["view"]["playerZ"]) == float(initial_root["player"]["z"])
+		and float(initial["view"]["enemyX"]) == float(initial_root["enemy"]["x"])
+		and float(initial["view"]["enemyZ"]) == float(initial_root["enemy"]["z"]),
+		"observation view matches canonical JSON"
+	)
 	await harness.step_actions(_repeat(idle, 5))
 	var after_idle = harness.observe()
 	check(harness.tick == 5, "idle 5 ticks")
@@ -116,6 +126,7 @@ func _run_checks() -> void:
 	harness.stop()
 
 	await _verify_determinism(harness, adapter)
+	await _verify_policy_view(harness, adapter)
 	await _verify_replay_round_trip(harness, adapter, manifest)
 	await _verify_repeated_runs(harness, adapter)
 	await _verify_scenario(harness, adapter, manifest, "idle-2s")
@@ -317,6 +328,33 @@ func _verify_determinism(harness, adapter) -> void:
 	check(batch_trace.size() == normalized.size() + 1, "trace count includes tick 0")
 	check(_trace_matches(batch_trace, single_trace), "batch vs single trace")
 	check(batch_trace[batch_trace.size() - 1] == batch_final, "batch trace matches final")
+	check(harness.start(77) == "", "start determinism step_action run")
+	var action_trace := PackedStringArray()
+	for i in range(normalized.size()):
+		await harness.step_action(normalized[i])
+		action_trace.append(harness.trace[harness.trace.size() - 1])
+	var action_final: String = str(harness.observe()["json"])
+	harness.stop()
+	action_trace.insert(0, batch_trace[0])
+	check(action_final == batch_final, "step_action final observation matches batch")
+	check(_trace_matches(batch_trace, action_trace), "step_action trace matches batch")
+
+func _verify_policy_view(harness, adapter) -> void:
+	check(harness.start(24301) == "", "start policy view run")
+	var observation = harness.observe()
+	var policy_result: Dictionary = adapter.create_policy("chase_attack", null)
+	check(bool(policy_result.get("ok", false)), "policy view policy created")
+	if bool(policy_result.get("ok", false)):
+		var policy = policy_result["value"]
+		var with_view: String = policy.decide(observation)
+		var json_only := {
+			"json": observation["json"],
+			"numbers": observation["numbers"],
+			"texts": observation["texts"],
+		}
+		var without_view: String = policy.decide(json_only)
+		check(with_view == without_view, "policy decision matches JSON fallback")
+	harness.stop()
 
 func _verify_replay_round_trip(harness, adapter, manifest) -> void:
 	var inputs := PackedStringArray()
@@ -671,6 +709,20 @@ func _verify_json_fuzz() -> void:
 	check(_json.number(NAN) == "0", "not-a-number encodes as zero")
 	check(_json.number(-INF) == "0", "negative infinity encodes as zero")
 	check(_json.encode({"a": INF, "b": NAN}) == "{\"a\":0,\"b\":0}", "canonical json encodes non-finite numbers as zero")
+	var long_plain := "long-plain-value-0123456789".repeat(4)
+	check(_json.quote(long_plain) == "\"" + long_plain + "\"", "long plain string quote")
+	var long_escaped := ("a\"b\\c\n" + String.chr(1)).repeat(12)
+	var long_parsed: Dictionary = _json.parse_text(_json.quote(long_escaped))
+	check(
+		bool(long_parsed["ok"]) and str(long_parsed.get("value", "")) == long_escaped,
+		"long escaped string round-trips"
+	)
+	var long_slashes := "a\"b\\c".repeat(20)
+	var slashes_parsed: Dictionary = _json.parse_text(_json.quote(long_slashes))
+	check(
+		bool(slashes_parsed["ok"]) and str(slashes_parsed.get("value", "")) == long_slashes,
+		"long quoted string with escapes round-trips"
+	)
 	check(_json.has_non_finite_number(INF), "infinity detected as non-finite")
 	check(_json.has_non_finite_number(NAN), "NaN detected as non-finite")
 	check(_json.has_non_finite_number({"a": [1, {"b": -INF}]}), "nested non-finite number detected")
@@ -1439,6 +1491,16 @@ func _verify_action_normalization(adapter) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 0x5EED04
 	var boundary_values := [-1.0, -0.999999, -0.707107, -0.5, -0.000001, 0.0, 0.000001, 0.5, 0.707107, 0.999999, 1.0]
+	var cached_raw := "{\"moveX\":0.25,\"moveZ\":0,\"attack\":false,\"pause\":false}"
+	var first_cached: Dictionary = adapter.normalize_action(cached_raw)
+	first_cached["ok"] = false
+	first_cached["error"] = "mutated"
+	first_cached["value"] = "mutated"
+	var second_cached: Dictionary = adapter.normalize_action(cached_raw)
+	check(
+		bool(second_cached.get("ok", false)) and str(second_cached.get("value", "")).contains("\"moveX\":0.25"),
+		"cached normalization result is not corrupted by caller mutation"
+	)
 	var non_idempotent := 0
 	for i in range(300):
 		var move_x: float

@@ -104,6 +104,30 @@ Notes:
   checks plus runtime heuristics collected so far; codes and fixes are listed in
   [docs/adapting.md](adapting.md#determinism-audit).
 
+### Performance notes
+
+- One bridge process handles requests sequentially. `manifest` and `scenarios` are serialized once at
+  startup and cached; the request parser and the last normalized action are reused (normalizing the
+  same action across ticks is a cache hit).
+- Prefer `step` batches (up to 1200 actions per call) over many single-tick requests, and request
+  `trace: true` only when the per-tick observations are needed; the trace grows with tick count and
+  adds a large response payload.
+- `run_until` and `replay_verify` execute one fixed physics tick per step in real time by default.
+  The opt-in fast path is Godot's `--fixed-fps 60` (passed with `--godot-arg` on the server/CLI or
+  before `--script` on the runner): it keeps the same fixed delta, observation/action bytes and
+  replay `schemaVersion: 2` envelope while decoupling frames from wall-clock waiting. `verify-replay`
+  enables it in its default `fast` mode; `--realtime` keeps 60 Hz wall-clock pacing. Wall-clock
+  `run_until` timeouts still apply in fast mode, and the default remains real-time so
+  `run_until`/`replay` wall-clock semantics are unchanged unless opted in.
+- `step` and `run_until` replay bytes are identical in fast and real-time modes; use fast mode for
+  policy sweeps, long replays and benchmarks, and keep real-time checks when validating wall-clock
+  behaviour. Adapters with `_process`/wall-clock gameplay must stay on real-time pacing (see the
+  determinism audit and the performance guidance in
+  [docs/adapting.md](adapting.md#performance-and-benchmarking)).
+- Run `node mcp-server/scripts/benchmark.mjs --smoke` for a repeatable throughput, latency and
+  memory check; `--json` emits the machine-readable report and `--realtime` measures wall-clock
+  pacing.
+
 ## Determinism audit and verify-replay
 
 The harness audits the adapter subtree at startup and samples runtime heuristics; the bridge runs

@@ -19,10 +19,12 @@ var audit_strict := false
 var audit_warnings: Array = []
 
 var _adapter = null
-var _requests: Array = []
-var _current_request = null
+var _queued_actions: PackedStringArray = PackedStringArray()
+var _queued_completion: PackedByteArray = PackedByteArray()
+var _queued_index := 0
 var _tick_in_flight := false
 var _pending_completion := false
+var _idle_released := false
 var _generation := 0
 var _tree_pause_captured := false
 var _tree_paused_before_start := false
@@ -133,20 +135,44 @@ func step_actions(actions) -> Variant:
 	if not bool(_adapter.is_run_active()):
 		last_error = "Start the agent play harness before calling StepAsync."
 		return null
-	if actions.size() == 0:
+	var count: int = actions.size()
+	if count == 0:
 		last_error = "At least one action is required."
 		return null
-	for i in range(actions.size()):
+	var validated := PackedStringArray()
+	validated.resize(count)
+	for i in range(count):
 		var action_value = actions[i]
-		if typeof(action_value) != TYPE_STRING or str(action_value).strip_edges() == "":
+		if typeof(action_value) != TYPE_STRING:
 			last_error = "Action %d must not be empty." % i
 			return null
-	for i in range(actions.size()):
-		_requests.append({
-			"action": str(actions[i]),
-			"remaining": 1,
-			"completion": i == actions.size() - 1,
-		})
+		var action_text: String = action_value
+		if action_text.strip_edges() == "":
+			last_error = "Action %d must not be empty." % i
+			return null
+		validated[i] = action_text
+	var completion_count := _queued_completion.size()
+	_queued_actions.append_array(validated)
+	_queued_completion.resize(completion_count + count)
+	_queued_completion[completion_count + count - 1] = 1
+	_idle_audit_phase = 0
+	_idle_baseline_json = ""
+	var observation = await step_completed
+	return observation
+
+func step_action(action_json: String) -> Variant:
+	last_error = ""
+	if _adapter == null:
+		last_error = "Configure the agent play harness before stepping."
+		return null
+	if not bool(_adapter.is_run_active()):
+		last_error = "Start the agent play harness before calling StepAsync."
+		return null
+	if action_json.strip_edges() == "":
+		last_error = "Action 0 must not be empty."
+		return null
+	_queued_actions.append(action_json)
+	_queued_completion.append(1)
 	_idle_audit_phase = 0
 	_idle_baseline_json = ""
 	var observation = await step_completed
@@ -165,6 +191,7 @@ func _physics_process(_delta: float) -> void:
 				_pending_completion = false
 				call_deferred("_deliver_completion", null)
 			_adapter.release_inputs()
+			_idle_released = true
 			get_tree().paused = true
 			_idle_audit_phase = 0
 			return
@@ -176,27 +203,37 @@ func _physics_process(_delta: float) -> void:
 			call_deferred("_deliver_completion", observation)
 		if generation != _generation or _adapter == null:
 			return
-		if _current_request == null and _requests.size() == 0:
+		if _queued_index >= _queued_actions.size():
 			_idle_audit_phase = 1
 			_idle_baseline_json = ""
-	if _current_request == null and _requests.size() > 0:
-		_current_request = _requests.pop_front()
-	if _current_request == null:
-		get_tree().paused = true
-		_adapter.release_inputs()
+	if _queued_index >= _queued_actions.size():
+		var tree := get_tree()
+		if not tree.paused:
+			tree.paused = true
+		if not _idle_released:
+			_adapter.release_inputs()
+			_idle_released = true
 		_run_idle_audit()
 		return
-	var request: Dictionary = _current_request
-	request["remaining"] = int(request["remaining"]) - 1
-	if int(request["remaining"]) == 0:
-		_pending_completion = bool(request["completion"])
-		_current_request = null
-	_apply_input(str(request["action"]))
+	var action: String = _queued_actions[_queued_index]
+	var completes := _queued_completion[_queued_index] != 0
+	_queued_index += 1
+	if _queued_index >= _queued_actions.size():
+		_queued_actions.clear()
+		_queued_completion.clear()
+		_queued_index = 0
+	if completes:
+		_pending_completion = true
+	_idle_released = false
+	_apply_input(action)
 	_tick_in_flight = true
 
 func _apply_input(action_json: String) -> void:
 	_adapter.apply_action(action_json)
-	get_tree().paused = not bool(_adapter.is_run_running())
+	var tree := get_tree()
+	var should_pause := not bool(_adapter.is_run_running())
+	if tree.paused != should_pause:
+		tree.paused = should_pause
 
 func _capture(tick_value: int):
 	var raw = _adapter.observe(tick_value)
@@ -216,22 +253,31 @@ func _capture(tick_value: int):
 	var texts = raw.get("texts", {})
 	if typeof(texts) != TYPE_DICTIONARY:
 		texts = {}
-	return {"json": str(json_value), "numbers": numbers, "texts": texts}
+	var observation := {"json": str(json_value), "numbers": numbers, "texts": texts}
+	var view = raw.get("view", null)
+	if view != null:
+		observation["view"] = view
+	return observation
 
 func _deliver_completion(observation) -> void:
 	step_completed.emit(observation)
 
 func _cancel_pending_steps() -> void:
-	_requests.clear()
-	_current_request = null
+	_queued_actions.clear()
+	_queued_completion.clear()
+	_queued_index = 0
 	_pending_completion = false
+	_idle_released = false
 
 func _clear_run_state() -> void:
 	trace.clear()
 	latest = null
-	_current_request = null
+	_queued_actions.clear()
+	_queued_completion.clear()
+	_queued_index = 0
 	_pending_completion = false
 	_tick_in_flight = false
+	_idle_released = false
 	_idle_audit_phase = 0
 	_idle_baseline_json = ""
 

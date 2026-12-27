@@ -40,11 +40,13 @@ class AndNode:
 class TextNode:
 	var metric := ""
 	var expected := ""
+	var expected_lower := ""
 	var negated := false
 
 	func _init(metric_name: String, expected_value: String, is_negated: bool) -> void:
 		metric = metric_name
 		expected = expected_value
+		expected_lower = expected_value.to_lower()
 		negated = is_negated
 
 	func evaluate(condition, observation) -> bool:
@@ -57,7 +59,7 @@ class TextNode:
 			condition.error_message = "Observation text metric '%s' must be a string." % metric
 			return false
 		var actual := str(raw_text)
-		var equal := actual.to_lower() == expected.to_lower()
+		var equal := actual.to_lower() == expected_lower
 		return not equal if negated else equal
 
 class NumberNode:
