@@ -1,0 +1,88 @@
+name: Compatibility / version report
+description: Report whether a specific Godot .NET, .NET SDK, Node.js or OS version works or fails.
+labels:
+  - compatibility
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to report supported/unsupported version combinations or version-specific
+        failures. Check the requirements in [AGENTS.md](../blob/main/AGENTS.md) and the compatibility
+        notes in [README.md](../blob/main/README.md) first.
+  - type: input
+    id: godot
+    attributes:
+      label: Godot version and build
+      description: Engine version, .NET or standard build, and the exact executable used (console vs GUI).
+      placeholder: "e.g. 4.8.stable.mono, console executable"
+    validations:
+      required: true
+  - type: input
+    id: dotnet
+    attributes:
+      label: .NET SDK
+      description: Output of `dotnet --version`.
+      placeholder: "e.g. 10.0.405"
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node.js
+      description: Output of `node --version`.
+      placeholder: "e.g. 22.20.0 or 24.22.3"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "e.g. Windows 11 24H2, Ubuntu 24.04, macOS 15"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - addons/agent_play/Core
+        - addons/agent_play/Godot
+        - Fixture / headless runner
+        - mcp-server
+        - Tests / CI
+        - All
+    validations:
+      required: true
+  - type: dropdown
+    id: status
+    attributes:
+      label: Result
+      options:
+        - Works
+        - Works with a workaround
+        - Fails or errors
+        - Not tested
+    validations:
+      required: true
+  - type: textarea
+    id: commands
+    attributes:
+      label: Commands and output
+      description: Exact commands run and the relevant output or errors.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Workaround or expected compatibility
+      description: Any workaround, suspected minimum/maximum supported version, or related issues.
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: What should be true once this version is supported or documented as unsupported?
+      placeholder: |
+        - [ ] ...
+    validations:
+      required: true
