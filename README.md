@@ -30,8 +30,12 @@ The in-engine runtime is GDScript (Godot 4.3+) and ships in **two launch modes f
   the adapter manifest.
 - **Deterministic replay format** (`schemaVersion: 1`): seed, normalized per-tick actions and the
   canonical observation trace for every tick; `load_replay` replays and compares byte-for-byte.
+- **Scenario batch runner** (`godot-agent-play test`): runs selected manifest scenarios over one
+  headless bridge process, saves replays and verifies checked-in golden replays byte-for-byte via
+  `replay_verify`, with `--update-golden`, `--repeat` stability checks, JSON and JUnit reports.
 - **Reference fixture** (`Fixture/`): a tiny deterministic arena with movement, attack, pause,
-  policies, scenarios and a headless sandbox that exercises the full contract.
+  policies, scenarios, checked-in golden replays (`Fixture/golden/`) and a headless sandbox that
+  exercises the full contract.
 
 Live windowed checks (screenshots, mouse/keyboard UI input) are intentionally out of scope. Use a
 runtime MCP such as `godot-mcp-runtime` for visual checks and this tool for deterministic simulation
@@ -69,7 +73,7 @@ No .NET SDK is required: the runtime is GDScript and is not compiled.
 | Path | Contents |
 | --- | --- |
 | `addons/agent_play/` | GDScript runtime: protocol/JSON/condition/manifest/replay helpers, `agent_play_harness.gd`, `agent_play_bridge.gd`, `agent_play_runner.gd` and the `*_main.gd` launchers |
-| `Fixture/` | Reference adapter (`FixtureAdapter.gd`) and headless self-check (`FixtureSandbox.gd`) |
+| `Fixture/` | Reference adapter (`FixtureAdapter.gd`), checked-in golden replays (`Fixture/golden/`) and headless self-check (`FixtureSandbox.gd`) |
 | `mcp-server/` | Dependency-free Node MCP stdio server, CLI, `examples/demo-flow.mjs` and tests |
 | `docs/` | [Adapting your game](docs/adapting.md), [MCP clients](docs/clients.md), [protocol](docs/protocol.md), [security](docs/security.md), [demo media](docs/media/README.md) |
 | [AGENTS.md](AGENTS.md) | Instructions for AI agents and contributors: stack, verification commands, invariants, Git workflow |
@@ -80,6 +84,7 @@ No .NET SDK is required: the runtime is GDScript and is not compiled.
 godot --headless --path . --import
 godot --headless --path . --script res://Fixture/FixtureSandbox.gd
 godot --headless --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://Fixture/FixtureAdapter.gd --scenario=first-kill
+node mcp-server/bin/godot-agent-play.js test --project . --adapter res://Fixture/FixtureAdapter.gd --golden Fixture/golden
 node mcp-server/bin/godot-agent-play.js --project . --adapter res://Fixture/FixtureAdapter.gd
 ```
 
@@ -145,6 +150,26 @@ The manifest declared by the adapter drives the tool schemas and descriptions:
 See [docs/protocol.md](docs/protocol.md) for the bridge line protocol, condition language, limits,
 replay format and versioning.
 
+## Scenario regression in CI
+
+`godot-agent-play test` starts one headless bridge, runs selected manifest scenarios sequentially,
+saves each replay under `--replays-dir` (default `<project>/.agent-play/replays`) and verifies it
+against `<golden>/<scenario-id>.json` with `replay_verify` plus an exact replay comparison. It exits
+0 only when every selected scenario reaches its condition, repeats identically and matches its
+golden replay.
+
+```powershell
+node mcp-server/bin/godot-agent-play.js test --project . --adapter res://Fixture/FixtureAdapter.gd --golden Fixture/golden
+node mcp-server/bin/godot-agent-play.js test --project . --adapter res://Fixture/FixtureAdapter.gd --golden Fixture/golden --json --junit test-results/agent-play.xml
+```
+
+Use `--scenarios all|id,id` to select scenarios, `--repeat N` for stability checks and
+`--update-golden` to write goldens for scenarios that reach their condition. `--json` prints the
+machine-readable report (each result has `id`, `reached`, `outcome`, `ticks`, `replayPath`,
+`golden`, `matches`, `firstDifference` and `elapsedMs`) and `--junit <file>` writes a JUnit report.
+See [docs/adapting.md](docs/adapting.md#scenario-regression-in-ci) for the result schema, golden
+workflow and a GitHub Actions recipe.
+
 ## Using it in your game
 
 1. Generate a standalone GDScript adapter scaffold (no addon installation required):
@@ -195,6 +220,7 @@ godot --headless --path . --import
 godot --headless --path . --script res://Fixture/FixtureSandbox.gd
 godot --headless --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://Fixture/FixtureAdapter.gd --scenario=idle-2s
 godot --headless --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://Fixture/FixtureAdapter.gd --scenario=first-kill
+node mcp-server/bin/godot-agent-play.js test --project . --adapter res://Fixture/FixtureAdapter.gd --golden Fixture/golden
 node --test mcp-server/test/unit.test.mjs
 node --test mcp-server/test/integration.test.mjs
 ```
@@ -202,10 +228,10 @@ node --test mcp-server/test/integration.test.mjs
 `mcp-server/test/integration.test.mjs` spawns Godot against the fixture adapter, so it needs a
 working Godot 4.3+ executable.
 
-CI runs the Godot import, the fixture sandbox, both fixture runner scenarios and the Node unit and
-MCP integration tests in the required `Build & Test` job (Godot 4.8.0 standard, Node 22). The
-`Compatibility` matrix repeats them for Godot 4.8.0 standard with Node 24, Godot 4.8.0 .NET with
-Node 22, and Godot 4.3.0 standard with Node 22 and Node 24.
+CI runs the Godot import, the fixture sandbox, both fixture runner scenarios, the fixture golden
+replay check and the Node unit and MCP integration tests in the required `Build & Test` job (Godot
+4.8.0 standard, Node 22). The `Compatibility` matrix repeats them for Godot 4.8.0 standard with
+Node 24, Godot 4.8.0 .NET with Node 22, and Godot 4.3.0 standard with Node 22 and Node 24.
 
 Changes follow the issue -> branch -> PR -> squash merge to main workflow described in
 [AGENTS.md](AGENTS.md); `main` requires a green CI run before merging.
