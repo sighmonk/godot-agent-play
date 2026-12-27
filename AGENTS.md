@@ -17,7 +17,7 @@ a small reference adapter and sandbox that exercises the full contract.
 | `Fixture/` | Reference adapter (`FixtureAdapter.cs`), bridge/runner/sandbox scenes and `FixtureSandbox.cs`. |
 | `mcp-server/` | Node 22+ ESM MCP stdio server, CLI and tests. Uses only Node built-ins. |
 | `Tests/AgentPlay.Tests/` | xUnit tests for the core rules. |
-| `docs/` | [Adapting your game](docs/adapting.md), [MCP clients](docs/clients.md), [protocol](docs/protocol.md), [security](docs/security.md). Keep them in sync with behaviour and limits. |
+| `docs/` | [Adapting your game](docs/adapting.md), [MCP clients](docs/clients.md), [protocol](docs/protocol.md), [security](docs/security.md), [demo media](docs/media/README.md). Keep them in sync with behaviour and limits. |
 | Contributor docs | [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md). |
 
 ## Requirements

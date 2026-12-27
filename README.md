@@ -28,6 +28,23 @@ Live windowed checks (screenshots, mouse/keyboard UI input) are intentionally ou
 runtime MCP such as `godot-mcp-runtime` for visual checks and this tool for deterministic simulation
 play and regression.
 
+## Demo
+
+![godot-agent-play fixture MCP flow](docs/media/agent-play-fixture-flow.gif)
+
+The reference fixture driven over stdio MCP by `node mcp-server/examples/demo-flow.mjs`: list
+scenarios, reset, observe, run `first-kill`, save the replay and verify it byte-for-byte.
+
+![ai-director-demo chase-15s scenario captured with AgentPlayRunner](docs/media/ai-director-demo-chase.gif)
+
+The `chase-15s` scenario (seed `111111`, `chase_shoot` policy) in the open-source
+[`ai-director-demo`](https://github.com/sighmonk/ai-director-demo) consumer: 15 simulated seconds
+driven by the adapter, 4 kills and 20 damage taken. The clip is rendered with Godot Movie Maker at
+`--fixed-fps 60`; the gameplay runs headless through the same runner scene and MCP bridge.
+
+More media (MP4, before/after stills, MCP tool schemas) and exact capture/reproduction commands are
+in [docs/media/README.md](docs/media/README.md).
+
 ## Requirements
 
 | Component | Version |
@@ -43,9 +60,9 @@ play and regression.
 | `addons/agent_play/Core/` | Pure C# protocol constants, manifest, observation, condition parser and replay format |
 | `addons/agent_play/Godot/` | `AgentPlayHarness`, `AgentPlayBridge`, `AgentPlayRunner` |
 | `Fixture/` | Reference adapter, bridge/runner/sandbox scenes and `FixtureSandbox.cs` |
-| `mcp-server/` | Dependency-free Node MCP stdio server, CLI and tests |
+| `mcp-server/` | Dependency-free Node MCP stdio server, CLI, `examples/demo-flow.mjs` and tests |
 | `Tests/AgentPlay.Tests/` | xUnit tests for core rules (manifest, conditions, replay format) |
-| `docs/` | [Adapting your game](docs/adapting.md), [MCP clients](docs/clients.md), [protocol](docs/protocol.md), [security](docs/security.md) |
+| `docs/` | [Adapting your game](docs/adapting.md), [MCP clients](docs/clients.md), [protocol](docs/protocol.md), [security](docs/security.md), [demo media](docs/media/README.md) |
 | [AGENTS.md](AGENTS.md) | Instructions for AI agents and contributors: stack, verification commands, invariants, Git workflow |
 
 ## Quick start
