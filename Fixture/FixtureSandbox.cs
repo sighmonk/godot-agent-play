@@ -107,6 +107,7 @@ public partial class FixtureSandbox : Node
 
             await VerifyDeterminismAsync(harness, adapter);
             await VerifyReplayRoundTripAsync(harness, adapter);
+            await VerifyRepeatedRunsAsync(harness, adapter);
             await VerifyScenarioAsync(harness, adapter, manifest, "idle-2s");
             await VerifyScenarioAsync(harness, adapter, manifest, "first-kill");
             VerifyConditions(manifest);
@@ -136,7 +137,7 @@ public partial class FixtureSandbox : Node
 
         if (_failures.Count == 0)
         {
-            GD.Print("[FixtureSandbox] PASS adapter harness policies conditions replay");
+            GD.Print("[FixtureSandbox] PASS adapter harness policies conditions replay repeated10");
             GetTree().Quit(0);
         }
         else
@@ -245,6 +246,39 @@ public partial class FixtureSandbox : Node
         Check(matches, "replay verification matches");
         Check(harness.Observe().Numbers["kills"] >= 1, "replay reached kill");
         harness.Stop();
+    }
+
+    private async Task VerifyRepeatedRunsAsync(AgentPlayHarness harness, FixtureAdapter adapter)
+    {
+        var inputs = new List<string>();
+        string diagonal = adapter.NormalizeAction(FixtureAdapter.FormatAction(-0.083045, 0.996546, true, false));
+        string attack = adapter.NormalizeAction(FixtureAdapter.FormatAction(0.5, 0.5, true, false));
+        for (int i = 0; i < 24; i++)
+        {
+            inputs.Add(i % 4 == 3 ? attack : diagonal);
+        }
+
+        List<string>? baseline = null;
+        for (int run = 0; run < 10; run++)
+        {
+            harness.Start(4242);
+            await harness.StepAsync(inputs);
+            var trace = new List<string>(harness.Trace.Count);
+            for (int i = 0; i < harness.Trace.Count; i++)
+            {
+                trace.Add(harness.Trace[i].Json);
+            }
+
+            harness.Stop();
+            if (baseline == null)
+            {
+                baseline = trace;
+            }
+            else
+            {
+                Check(TraceMatches(baseline, trace), $"repeated run {run + 1} trace matches");
+            }
+        }
     }
 
     private async Task VerifyScenarioAsync(
