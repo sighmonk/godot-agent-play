@@ -7,11 +7,11 @@ the README.
 ## Compatibility
 
 The line protocol, condition language and replay format are independent of the Godot runtime
-version as long as the bridge implements this contract. The runtime is GDScript and works on Godot
-4.2 or newer with standard and .NET builds; see [README.md](../README.md#compatibility) for the full
-matrix. **Windows + Godot 4.2:** Godot 4.2 cannot read piped stdin on Windows, so the stdio bridge
-writes `{"ready":false,"error":"..."}` and exits 1; use Godot 4.3+ on Windows or Linux/macOS for
-4.2. Godot 3.x is not supported.
+version as long as the bridge implements this contract. The runtime is GDScript and requires Godot
+4.3 or newer with standard and .NET builds; see [README.md](../README.md#compatibility) for the full
+matrix. The bridge checks the engine version at startup and rejects Godot 4.2 and older with
+`{"ready":false,"error":"..."}` and exit code 1 (Godot 4.2 cannot read piped stdin on Windows).
+Godot 3.x is not supported.
 
 ## Bridge line protocol
 
@@ -43,10 +43,10 @@ Startup output:
 {"ready":true,"protocolVersion":1}
 ```
 
-On startup failure (missing adapter, invalid adapter script, invalid manifest, unsupported Windows
-4.2) the bridge writes `{"ready":false,"error":"..."}` and exits with code 1. Requests are processed
-one at a time; a request sent while another is running remains queued. On stdin EOF the bridge stops
-the active run and exits 0.
+On startup failure (missing adapter, invalid adapter script, invalid manifest, unsupported engine
+older than 4.3) the bridge writes `{"ready":false,"error":"..."}` and exits with code 1. Requests are
+processed one at a time; a request sent while another is running remains queued. On stdin EOF the
+bridge stops the active run and exits 0.
 
 Request shape:
 

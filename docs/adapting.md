@@ -7,15 +7,14 @@ policies.
 
 ## Supported Godot versions
 
-The runtime is GDScript and works with both standard Godot and Godot .NET builds on Godot 4.2 or
-newer. No .NET SDK or C# project is required.
+The runtime is GDScript and requires Godot 4.3 or newer, with standard Godot or Godot .NET builds
+on Windows, Linux and macOS. No .NET SDK or C# project is required.
 
 | Godot | Status | Notes |
 | --- | --- | --- |
 | 4.8.x standard or .NET | Supported (primary) | `Build & Test` runs 4.8.0 standard; the compatibility matrix also runs 4.8.0 standard and .NET. |
-| 4.3.x – 4.7.x standard or .NET | Supported | Above the 4.2 floor; report issues with the compatibility form. |
-| 4.2.x standard or .NET | Supported (minimum) | Sandbox, runner, bridge and MCP integration pass on Linux/macOS. **Windows 4.2 limitation:** Godot 4.2's `OS.read_string_from_stdin()` uses `ReadConsoleW` and cannot read piped stdin, so the stdio bridge refuses to start on Windows 4.2 with a clear error; use Godot 4.3+ on Windows. |
-| 4.1 and older 4.x | Not supported | Below the runtime floor. |
+| 4.3.x – 4.7.x standard or .NET | Supported | 4.3 is the minimum floor and runs in CI (4.3.0 standard, Node 22 and 24); 4.4–4.7 are above the floor but not in CI. |
+| 4.2.x and older 4.x | Not supported | Below the floor; the stdio bridge needs piped stdin support that Godot 4.2 lacks on Windows and rejects older engines at startup. |
 | 3.x (legacy Mono) | Not supported | Different engine module and API. |
 
 ## Two launch paths, one code base
@@ -336,14 +335,14 @@ The runtime, bridge scenes, adapter scripts and replay files are development-onl
 
 ## Limitations and tips
 
-- **Windows + Godot 4.2:** the stdio bridge cannot read piped stdin; it exits with a clear error.
-  Sandbox and runner still work on Windows 4.2; use Godot 4.3+ for the MCP bridge on Windows.
+- **Engine floor:** the runtime and bridge require Godot 4.3 or newer; older engines are rejected
+  at startup with a clear `ready:false` error (Godot 4.2 cannot read piped stdin on Windows).
 - **Duplicate action fields:** Godot's JSON parser collapses duplicate object keys, so adapters
   cannot detect duplicate fields the way a streaming JSON parser can. Keep action schemas strict
   and document field uniqueness.
-- **UTF-8 chunk splits on 4.2/4.3:** stdio reads arrive in small chunks on older versions; a
-  multi-byte character split across a read boundary can be corrupted. Keep actions and commands
-  ASCII JSON where possible (the fixture and generated adapters do).
+- **UTF-8 chunk splits on 4.3:** Godot 4.3 reads stdin in small chunks (4.4+ accepts a larger read
+  size); a multi-byte character split across a read boundary can be corrupted. Keep actions and
+  commands ASCII JSON where possible (the fixture and generated adapters do).
 - Conditions are statically checked against the manifest at startup and on each `run_until`; keep
   metric names stable when scenarios reference them.
 - `run_until` real-time timeout bounds wall-clock time; the bridge also caps ticks using the
@@ -353,6 +352,6 @@ The runtime, bridge scenes, adapter scripts and replay files are development-onl
 - The observation `tick` is the harness tick; if a pause action consumes a tick without a simulation
   step, `time` may stay unchanged while `tick` advances.
 - Keep canonical JSON formatting stable (fixed key order, rounded numbers) so replay comparisons
-  stay byte-identical across platforms. `agent_play_json.gd` is the reference encoder; Godot 4.2's
+  stay byte-identical across platforms. `agent_play_json.gd` is the reference encoder; Godot 4.3's
   built-in `JSON.stringify` prints whole floats as `1` while 4.8 prints `1.0`, so use the provided
   helpers instead.

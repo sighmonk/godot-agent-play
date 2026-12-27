@@ -9,7 +9,7 @@ holds, capture canonical observations and verify deterministic replays byte-for-
 in a game-owned GDScript adapter; the harness, bridge, condition parser, replay format and MCP server
 are generic.
 
-The in-engine runtime is GDScript (Godot 4.2+) and ships in **two launch modes from one source**:
+The in-engine runtime is GDScript (Godot 4.3+) and ships in **two launch modes from one source**:
 
 - **Default: no-addon runtime.** The MCP server launches the runtime bundled in the package outside
   your project with `--script`. Nothing is copied into the game and nothing is committed to the
@@ -50,7 +50,7 @@ More media and reproduction commands are in [docs/media/README.md](docs/media/RE
 
 | Component | Version |
 | --- | --- |
-| Godot | 4.2 minimum; 4.8 primary. Standard or .NET build; on Windows use the console executable for headless output |
+| Godot | 4.3 minimum; 4.8 primary. Standard or .NET build; on Windows use the console executable for headless output |
 | Node.js | 22 or newer (22 and 24 are tested) |
 
 No .NET SDK is required: the runtime is GDScript and is not compiled.
@@ -60,9 +60,8 @@ No .NET SDK is required: the runtime is GDScript and is not compiled.
 | Godot | Status | Notes |
 | --- | --- | --- |
 | 4.8.x standard or .NET | Supported (primary) | `Build & Test` runs 4.8.0 standard with Node 22; the compatibility matrix also runs 4.8.0 standard with Node 24 and 4.8.0 .NET with Node 22. |
-| 4.3.x – 4.7.x standard or .NET | Supported | Minimum floor is 4.2; 4.7 is no longer part of CI after the GDScript port, so report issues with the compatibility form. |
-| 4.2.x standard or .NET | Supported (minimum) | 4.2.2 runs the sandbox, runner, bridge and MCP integration tests in CI on Linux. **Windows limitation:** the Godot 4.2 binary cannot read piped stdin (`OS.read_string_from_stdin` uses `ReadConsoleW`), so the stdio bridge refuses to start on Windows 4.2 with a clear error; use Godot 4.3+ on Windows or Linux/macOS for 4.2. |
-| 4.1 and older 4.x | Not supported | Below the GDScript runtime floor. |
+| 4.3.x – 4.7.x standard or .NET | Supported | 4.3 is the minimum floor and runs in CI (4.3.0 standard, Node 22 and 24). 4.4–4.7 are above the floor but not in CI; report issues with the compatibility form. |
+| 4.2.x and older 4.x | Not supported | Below the floor; the stdio bridge requires piped stdin support that Godot 4.2 lacks on Windows, so it rejects engines older than 4.3 with a clear error. |
 | 3.x (legacy Mono) | Not supported | Different engine module and API. |
 
 ## Repository layout
@@ -200,14 +199,13 @@ node --test mcp-server/test/unit.test.mjs
 node --test mcp-server/test/integration.test.mjs
 ```
 
-`mcp-server/test/integration.test.mjs` spawns Godot against the fixture adapter. On Windows it needs
-Godot 4.3 or newer because Godot 4.2 cannot read piped stdin.
+`mcp-server/test/integration.test.mjs` spawns Godot against the fixture adapter, so it needs a
+working Godot 4.3+ executable.
 
 CI runs the Godot import, the fixture sandbox, both fixture runner scenarios and the Node unit and
 MCP integration tests in the required `Build & Test` job (Godot 4.8.0 standard, Node 22). The
 `Compatibility` matrix repeats them for Godot 4.8.0 standard with Node 24, Godot 4.8.0 .NET with
-Node 22, and Godot 4.2.2 standard (`--script`/runner plus MCP integration on Linux) with Node 22 and
-Node 24.
+Node 22, and Godot 4.3.0 standard with Node 22 and Node 24.
 
 Changes follow the issue -> branch -> PR -> squash merge to main workflow described in
 [AGENTS.md](AGENTS.md); `main` requires a green CI run before merging.

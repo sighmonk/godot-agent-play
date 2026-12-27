@@ -91,11 +91,11 @@ jobs:
             variant: .NET
             use_dotnet: true
             node: "22"
-          - godot: "4.2.2"
+          - godot: "4.3.0"
             variant: standard
             use_dotnet: false
             node: "22"
-          - godot: "4.2.2"
+          - godot: "4.3.0"
             variant: standard
             use_dotnet: false
             node: "24"
@@ -116,19 +116,7 @@ jobs:
           node-version: ${{ matrix.node }}
 
       - name: Import Godot project
-        run: |
-          set -euo pipefail
-          status=0
-          output="$(godot --headless --path . --import 2>&1)" || status=$?
-          printf '%s\n' "$output"
-          if [ "$status" -ne 0 ]; then
-            if [ "${{ matrix.godot }}" = "4.2.2" ]; then
-              echo "::warning::Godot 4.2.2 exited ${status} from --import; continuing so the remaining checks run."
-            else
-              echo "::error::Godot import failed (exit ${status})."
-              exit 1
-            fi
-          fi
+        run: godot --headless --path . --import
 
       - name: Run fixture sandbox
         run: |
