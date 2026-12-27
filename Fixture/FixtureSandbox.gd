@@ -34,7 +34,7 @@ func _run() -> void:
 	await process_frame
 	await _run_checks()
 	if _failures.is_empty():
-		print("[FixtureSandbox] PASS adapter harness policies conditions replay repeated10")
+		print("[FixtureSandbox] PASS adapter harness policies conditions replay repeated10 audit")
 		quit(0)
 	else:
 		for failure in _failures:
@@ -53,6 +53,9 @@ func _run_checks() -> void:
 	check(manifest_error == "", "fixture manifest valid: " + manifest_error)
 	check(manifest.name == "fixture", "manifest name")
 	check(manifest.scenarios.size() == 2, "manifest scenarios")
+	check(harness.audit_warnings.is_empty(), "reference adapter audit clean: " + str(harness.audit_warnings))
+	check(harness.audit_adapter().is_empty(), "reference adapter audit_adapter clean")
+	await _verify_audit()
 
 	var idle: String = adapter.format_action(0, 0, false, false)
 	var move_up: String = adapter.format_action(0, 1, false, false)
@@ -138,6 +141,144 @@ func _run_checks() -> void:
 		seed_one_json.substr(seed_one_json.find("\"enemy\"")) != seed_other_json.substr(seed_other_json.find("\"enemy\"")),
 		"seed changes enemy position"
 	)
+
+func _verify_audit() -> void:
+	await _verify_audit_static_warnings()
+	await _verify_audit_runtime_warnings()
+	_verify_audit_engine_timing()
+
+func _verify_audit_static_warnings() -> void:
+	var trap_script = load("res://Fixture/AuditTrapAdapter.gd")
+	check(trap_script != null, "audit trap adapter loads")
+	if trap_script == null:
+		return
+	var trap_adapter = trap_script.new()
+	trap_adapter.name = "Adapter"
+	var trap_harness = _harness_script.new()
+	trap_harness.name = "AuditTrapHarness"
+	root.add_child(trap_harness)
+	trap_harness.configure(trap_adapter)
+	var warnings: Array = trap_harness.audit_warnings.duplicate(true)
+	var expected_codes := [
+		"adapter_not_pausable",
+		"always_process_mode",
+		"always_process_mode",
+		"process_gameplay",
+		"always_process_mode",
+	]
+	var actual_codes := _warning_codes(warnings)
+	var codes_match := actual_codes.size() == expected_codes.size()
+	if codes_match:
+		for i in range(expected_codes.size()):
+			if actual_codes[i] != str(expected_codes[i]):
+				codes_match = false
+				break
+	check(codes_match, "audit trap warnings sorted: " + str(actual_codes))
+	check(
+		_has_warning_message(warnings, "always_process_mode", "Adapter/AlwaysAlpha")
+		and _has_warning_message(warnings, "always_process_mode", "Adapter/AlwaysMutator")
+		and _has_warning_message(warnings, "always_process_mode", "Adapter/AlwaysZeta"),
+		"audit trap always nodes: " + str(warnings)
+	)
+	check(
+		_has_warning_message(warnings, "process_gameplay", "Adapter/AlwaysMutator"),
+		"audit trap process gameplay: " + str(warnings)
+	)
+	trap_harness.audit_strict = true
+	var strict_error: String = trap_harness.start(1)
+	check(
+		strict_error.contains("Determinism audit failed in strict mode"),
+		"strict audit rejects misconfigured adapter: " + strict_error
+	)
+	check(not trap_harness.is_running(), "strict audit does not start a run")
+	trap_harness.audit_strict = false
+	check(trap_harness.start(5) == "", "audit trap run starts")
+	check(
+		not _has_warning_code(trap_harness.audit_warnings, "state_changed_while_paused"),
+		"paused state warning waits for idle frames"
+	)
+	await physics_frame
+	await physics_frame
+	await physics_frame
+	check(
+		_has_warning_code(trap_harness.audit_warnings, "state_changed_while_paused"),
+		"paused mutation heuristic warns: " + str(trap_harness.audit_warnings)
+	)
+	trap_harness.stop()
+	root.remove_child(trap_harness)
+	trap_harness.queue_free()
+
+func _verify_audit_runtime_warnings() -> void:
+	var impure_script = load("res://Fixture/AuditImpureAdapter.gd")
+	check(impure_script != null, "audit impure adapter loads")
+	if impure_script == null:
+		return
+	var impure_adapter = impure_script.new()
+	impure_adapter.name = "Adapter"
+	var impure_harness = _harness_script.new()
+	impure_harness.name = "AuditImpureHarness"
+	root.add_child(impure_harness)
+	impure_harness.configure(impure_adapter)
+	check(impure_harness.audit_warnings.is_empty(), "impure adapter static audit clean: " + str(impure_harness.audit_warnings))
+	check(impure_harness.start(1) == "", "impure adapter run starts")
+	check(
+		_has_warning_code(impure_harness.audit_warnings, "observe_not_pure"),
+		"impure observe heuristic warns: " + str(impure_harness.audit_warnings)
+	)
+	impure_harness.stop()
+	root.remove_child(impure_harness)
+	impure_harness.queue_free()
+
+func _verify_audit_engine_timing() -> void:
+	var timing_adapter = _create_adapter()
+	var timing_harness = _harness_script.new()
+	timing_harness.name = "AuditTimingHarness"
+	root.add_child(timing_harness)
+	timing_harness.configure(timing_adapter)
+	var original_time_scale := Engine.time_scale
+	Engine.time_scale = 2.0
+	timing_harness.audit_adapter()
+	Engine.time_scale = original_time_scale
+	check(
+		_has_warning_message(timing_harness.audit_warnings, "time_scale", "2"),
+		"time scale audit warns: " + str(timing_harness.audit_warnings)
+	)
+	var original_physics_ticks := Engine.physics_ticks_per_second
+	Engine.physics_ticks_per_second = original_physics_ticks + 30
+	timing_harness.audit_adapter()
+	Engine.physics_ticks_per_second = original_physics_ticks
+	check(
+		_has_warning_code(timing_harness.audit_warnings, "physics_ticks_override"),
+		"physics tick override audit warns: " + str(timing_harness.audit_warnings)
+	)
+	var previous_fixed_fps := OS.get_environment("AGENT_PLAY_FIXED_FPS")
+	OS.set_environment("AGENT_PLAY_FIXED_FPS", str(original_physics_ticks + 30))
+	timing_harness.audit_adapter()
+	OS.set_environment("AGENT_PLAY_FIXED_FPS", previous_fixed_fps)
+	check(
+		_has_warning_code(timing_harness.audit_warnings, "fixed_fps_mismatch"),
+		"fixed fps mismatch audit warns: " + str(timing_harness.audit_warnings)
+	)
+	root.remove_child(timing_harness)
+	timing_harness.queue_free()
+
+func _warning_codes(warnings: Array) -> PackedStringArray:
+	var codes := PackedStringArray()
+	for warning in warnings:
+		codes.append(str(warning["code"]))
+	return codes
+
+func _has_warning_code(warnings: Array, code: String) -> bool:
+	for warning in warnings:
+		if str(warning["code"]) == code:
+			return true
+	return false
+
+func _has_warning_message(warnings: Array, code: String, snippet: String) -> bool:
+	for warning in warnings:
+		if str(warning["code"]) == code and str(warning["message"]).contains(snippet):
+			return true
+	return false
 
 func _verify_determinism(harness, adapter) -> void:
 	var actions := [

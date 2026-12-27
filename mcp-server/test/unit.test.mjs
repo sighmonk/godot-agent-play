@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -16,6 +16,7 @@ import { buildClientConfig, CLI_PATH, CLIENT_NAMES, SERVER_KEY } from "../src/cl
 import { PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION } from "../src/protocol.js";
 import { initAdapter, ScaffoldError } from "../src/scaffold.js";
 import { buildTools, validateManifest } from "../src/server.js";
+import { buildVerifyGodotArgs, resolveReplayFile, VerifyReplayError } from "../src/verify.js";
 
 const tempDirs = [];
 
@@ -113,6 +114,172 @@ test("cli parses server options, env defaults and help", () => {
 
   assert.deepEqual(parseCliArgs(["--help"], { cwd, env: {} }), { command: "help" });
   assert.deepEqual(parseCliArgs(["--version"], { cwd, env: {} }), { command: "version" });
+
+  const withAudit = parseCliArgs(
+    ["--project", "game", "--bridge-scene", "res://Bridge.tscn", "--strict-audit"],
+    { cwd, env: {} },
+  );
+  assert.equal(withAudit.strictAudit, true);
+  const auditFromEnv = parseCliArgs(
+    ["--project", "game", "--bridge-scene", "res://Bridge.tscn"],
+    { cwd, env: { AGENT_PLAY_STRICT_AUDIT: "true" } },
+  );
+  assert.equal(auditFromEnv.strictAudit, true);
+  assert.equal(defaults.strictAudit, false);
+});
+
+test("cli parses verify-replay options and rejects invalid invocations", () => {
+  const cwd = tempDir("gap-verify-cli-");
+  const parsed = parseCliArgs(
+    [
+      "verify-replay",
+      "partial-run",
+      "--project",
+      "game",
+      "--godot",
+      "/opt/godot",
+      "--adapter",
+      "res://AgentPlay/GameAdapter.gd",
+      "--runtime",
+      "res://addons/agent_play/agent_play_bridge_main.gd",
+      "--replays-dir",
+      "replays",
+      "--repeat",
+      "10",
+      "--realtime",
+      "--godot-arg=--fixed-fps",
+      "--godot-arg",
+      "30",
+      "--strict-audit",
+      "--verbose",
+    ],
+    { cwd, env: {} },
+  );
+  assert.equal(parsed.command, "verify-replay");
+  assert.equal(parsed.target, "partial-run");
+  assert.equal(parsed.cwd, cwd);
+  assert.equal(parsed.projectDir, join(cwd, "game"));
+  assert.equal(parsed.godotPath, "/opt/godot");
+  assert.equal(parsed.adapterPath, "res://AgentPlay/GameAdapter.gd");
+  assert.equal(parsed.runtimePath, "res://addons/agent_play/agent_play_bridge_main.gd");
+  assert.equal(parsed.bridgeScene, "");
+  assert.equal(parsed.replaysDir, join(cwd, "replays"));
+  assert.equal(parsed.repeat, 10);
+  assert.equal(parsed.realtime, true);
+  assert.equal(parsed.strictAudit, true);
+  assert.equal(parsed.verbose, true);
+  assert.deepEqual(parsed.godotArgs, ["--fixed-fps", "30"]);
+
+  const defaults = parseCliArgs(["verify-replay", "saved-run", "--adapter", "res://Adapter.gd"], {
+    cwd,
+    env: {},
+  });
+  assert.equal(defaults.repeat, 1);
+  assert.equal(defaults.realtime, false);
+  assert.equal(defaults.strictAudit, false);
+  assert.equal(defaults.projectDir, cwd);
+  assert.equal(defaults.replaysDir, join(cwd, ".agent-play", "replays"));
+  assert.equal(defaults.verbose, false);
+  assert.deepEqual(defaults.godotArgs, []);
+
+  const fromEnv = parseCliArgs(["verify-replay", "saved-run"], {
+    cwd,
+    env: {
+      AGENT_PLAY_ADAPTER: "res://AgentPlay/EnvAdapter.gd",
+      AGENT_PLAY_REPLAYS_DIR: "env-replays",
+      AGENT_PLAY_STRICT_AUDIT: "1",
+      GODOT_BIN: "env-godot",
+    },
+  });
+  assert.equal(fromEnv.adapterPath, "res://AgentPlay/EnvAdapter.gd");
+  assert.equal(fromEnv.replaysDir, join(cwd, "env-replays"));
+  assert.equal(fromEnv.godotPath, "env-godot");
+  assert.equal(fromEnv.strictAudit, true);
+
+  const equalsRepeat = parseCliArgs(
+    ["verify-replay", "saved-run", "--bridge-scene", "res://Bridge.tscn", "--repeat=3"],
+    { cwd, env: {} },
+  );
+  assert.equal(equalsRepeat.bridgeScene, "res://Bridge.tscn");
+  assert.equal(equalsRepeat.repeat, 3);
+
+  assert.deepEqual(parseCliArgs(["verify-replay", "--help"], { cwd, env: {} }), { command: "help" });
+
+  assert.throws(
+    () => parseCliArgs(["verify-replay"], { cwd, env: { AGENT_PLAY_ADAPTER: "res://A.gd" } }),
+    (error) => error instanceof CliError && /requires a replay name or path/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      parseCliArgs(["verify-replay", "one", "two", "--adapter", "res://A.gd"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Unexpected argument: two/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["verify-replay", "saved"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Provide --adapter/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      parseCliArgs(["verify-replay", "saved", "--adapter", "res://A.gd", "--bogus", "x"], {
+        cwd,
+        env: {},
+      }),
+    (error) => error instanceof CliError && /Unknown verify-replay option: --bogus/.test(error.message),
+  );
+  for (const value of ["0", "-1", "abc", "1001", ""]) {
+    assert.throws(
+      () =>
+        parseCliArgs(
+          ["verify-replay", "saved", "--adapter", "res://A.gd", `--repeat=${value}`],
+          { cwd, env: {} },
+        ),
+      (error) =>
+        error instanceof CliError &&
+        /'--repeat' must be an integer between 1 and 1000\./.test(error.message),
+    );
+  }
+  assert.throws(
+    () => parseCliArgs(["verify-replay", "saved", "--adapter", "res://A.gd", "--repeat"], {
+      cwd,
+      env: {},
+    }),
+    (error) => error instanceof CliError && /requires a value/.test(error.message),
+  );
+});
+
+test("verify-replay resolves replay files and builds fast or realtime Godot arguments", () => {
+  const cwd = tempDir("gap-verify-files-");
+  const replaysDir = join(cwd, "replays");
+  mkdirSync(replaysDir, { recursive: true });
+  const namedReplay = join(replaysDir, "partial-run.json");
+  writeFileSync(namedReplay, "{}");
+
+  assert.equal(resolveReplayFile("partial-run", { cwd, replaysDir }), namedReplay);
+  const nested = join(cwd, "custom", "saved.json");
+  mkdirSync(join(cwd, "custom"), { recursive: true });
+  writeFileSync(nested, "{}");
+  assert.equal(resolveReplayFile(nested, { cwd, replaysDir }), nested);
+  assert.equal(resolveReplayFile(join("custom", "saved.json"), { cwd, replaysDir }), nested);
+  assert.equal(resolveReplayFile("partial-run.json", { cwd: replaysDir, replaysDir }), namedReplay);
+
+  for (const [target, pattern] of [
+    ["missing-run", /Replay not found:/],
+    [join("custom", "missing.json"), /Replay not found:/],
+    ["bad name", /'name' must match/],
+    ["", /requires a replay name or path/],
+  ]) {
+    assert.throws(
+      () => resolveReplayFile(target, { cwd, replaysDir }),
+      (error) => error instanceof VerifyReplayError && pattern.test(error.message),
+    );
+  }
+
+  assert.deepEqual(buildVerifyGodotArgs([], false), ["--fixed-fps", "60"]);
+  assert.deepEqual(buildVerifyGodotArgs(["--verbose"], false), ["--verbose", "--fixed-fps", "60"]);
+  assert.deepEqual(buildVerifyGodotArgs([], true), []);
+  assert.deepEqual(buildVerifyGodotArgs(["--verbose"], true), ["--verbose"]);
+  assert.deepEqual(buildVerifyGodotArgs(["--fixed-fps", "30"], false), ["--fixed-fps", "30"]);
+  assert.deepEqual(buildVerifyGodotArgs(["--fixed-fps=30"], false), ["--fixed-fps=30"]);
 });
 
 test("cli rejects invalid bridge selection and install invocations", () => {
@@ -549,6 +716,8 @@ test("init-adapter writes the GDScript adapter scaffold and refuses overwrite wi
   assert.match(readme, /Godot 4\.3 or newer/);
   assert.match(readme, /save_replay/);
   assert.match(readme, /firstDifference: null/);
+  assert.match(readme, /verify-replay/);
+  assert.match(readme, /--strict-audit/);
 
   const adapterPath = join(result.targetDir, "PlayerAdapter.gd");
   writeFileSync(adapterPath, "# local edit");

@@ -6,6 +6,7 @@ export const BRIDGE_PREFIX = "@agent-play ";
 
 export const MAX_STEP_TICKS = 1200;
 export const MAX_REPLAY_TICKS = 7200;
+export const MAX_VERIFY_REPEATS = 1000;
 export const MIN_RUN_UNTIL_TIMEOUT_MS = 100;
 export const MAX_RUN_UNTIL_TIMEOUT_MS = 60000;
 export const DEFAULT_RUN_UNTIL_TIMEOUT_MS = 10000;

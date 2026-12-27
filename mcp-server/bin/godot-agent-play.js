@@ -11,6 +11,7 @@ import { buildClientConfig } from "../src/clients.js";
 import { SERVER_VERSION } from "../src/protocol.js";
 import { formatScaffoldInstructions, initAdapter, ScaffoldError } from "../src/scaffold.js";
 import { createAgentPlayServer } from "../src/server.js";
+import { verifyReplay } from "../src/verify.js";
 
 async function main() {
   let parsed;
@@ -61,6 +62,31 @@ async function main() {
         process.exit(1);
       }
       throw error;
+    }
+    return;
+  }
+  if (parsed.command === "verify-replay") {
+    try {
+      const result = await verifyReplay(parsed);
+      if (!result.matches) {
+        const difference = result.firstDifference ?? {};
+        process.stdout.write(
+          `FAIL verify-replay ${result.file} repeat=${result.repeat}/${result.repeats} ` +
+            `mode=${result.mode} mismatch at tick ${difference.tick ?? "?"}\n`,
+        );
+        process.stdout.write(`expected: ${difference.expected ?? ""}\n`);
+        process.stdout.write(`actual: ${difference.actual ?? ""}\n`);
+        process.exit(2);
+      }
+      const warningCount = result.auditWarnings.length;
+      const warningText = warningCount > 0 ? ` auditWarnings=${warningCount}` : "";
+      process.stdout.write(
+        `PASS verify-replay ${result.file} seed=${result.seed} ticks=${result.ticks} ` +
+          `repeats=${result.repeats} mode=${result.mode}${warningText}\n`,
+      );
+    } catch (error) {
+      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+      process.exit(1);
     }
     return;
   }

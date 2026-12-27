@@ -1,7 +1,7 @@
 import { cpSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { CLIENT_NAMES, PACKAGE_ROOT, resolveClientName } from "./clients.js";
-import { SERVER_NAME, SERVER_VERSION } from "./protocol.js";
+import { MAX_VERIFY_REPEATS, SERVER_NAME, SERVER_VERSION } from "./protocol.js";
 import { DEFAULT_ADAPTER_NAME } from "./scaffold.js";
 
 const DEFAULT_GODOT_WINDOWS = "C:\\Godot\\4.8.0mono\\Godot_v4.8-stable_mono_win64_console.exe";
@@ -16,6 +16,7 @@ export function usage() {
     "",
     "Usage:",
     "  godot-agent-play [options]                 Run the MCP stdio server",
+    "  godot-agent-play verify-replay <name|path> [--repeat N] [--realtime] [server options]",
     "  godot-agent-play config --client <name> [--project <dir>] [--adapter <path> | --bridge-scene <path>]",
     "  godot-agent-play init-adapter <project> [--name <Name>] [--force]",
     "  godot-agent-play install-addon <project> [--force]",
@@ -37,7 +38,18 @@ export function usage() {
     "  --replays-dir <dir>    Replay directory (or AGENT_PLAY_REPLAYS_DIR; default <project>/.agent-play/replays)",
     "  --godot-arg <arg>      Extra Godot argument placed before the bridge (repeatable;",
     "                         also --godot-arg=<arg>, e.g. --godot-arg=--fixed-fps --godot-arg=60)",
+    "  --strict-audit         Fail bridge startup when the determinism audit reports warnings",
+    "                         (or set AGENT_PLAY_STRICT_AUDIT=1)",
     "  --verbose              Log bridge traffic to stderr",
+    "",
+    "Replay stability check:",
+    "  godot-agent-play verify-replay <name|path> [--repeat N] [--realtime]",
+    "    Resets the harness and replays the saved inputs N times (default 1, max 1000), comparing",
+    "    every observation byte-for-byte. Fast mode adds --fixed-fps 60; --realtime keeps real-time",
+    "    60 Hz physics pacing. Exit codes: 0 pass, 1 usage/IO/bridge/audit error, 2 mismatch.",
+    "",
+    "Server options (also accepted by verify-replay): project, godot, adapter, runtime,",
+    "bridge-scene, replays-dir, godot-arg, strict-audit, verbose.",
     "",
     "Config options (prints a copy-paste MCP client config to stdout and the target file to stderr):",
     `  --client <name>        ${CLIENT_NAMES.join(", ")}`,
@@ -124,7 +136,104 @@ export function parseCliArgs(argv, options = {}) {
   if (first === "config") {
     return parseConfigArgs(argv.slice(1), { cwd, env, ...options });
   }
+  if (first === "verify-replay") {
+    return parseVerifyReplayArgs(argv.slice(1), { cwd, env, ...options });
+  }
   return parseServeArgs(argv, { cwd, env, ...options });
+}
+
+function parseEnvFlag(value) {
+  return ["1", "true", "yes", "on"].includes(String(value ?? "").trim().toLowerCase());
+}
+
+function parseVerifyReplayArgs(argv, options) {
+  const { cwd, env } = options;
+  const result = {
+    command: "verify-replay",
+    target: "",
+    cwd,
+    projectDir: cwd,
+    godotPath: "",
+    adapterPath: (env.AGENT_PLAY_ADAPTER ?? "").trim(),
+    runtimePath: (env.AGENT_PLAY_RUNTIME ?? "").trim(),
+    bridgeScene: (env.AGENT_PLAY_BRIDGE_SCENE ?? "").trim(),
+    replaysDir: "",
+    godotArgs: [],
+    repeat: 1,
+    realtime: false,
+    strictAudit: parseEnvFlag(env.AGENT_PLAY_STRICT_AUDIT),
+    verbose: false,
+  };
+  let explicitReplaysDir = "";
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--help" || arg === "-h") {
+      return { command: "help" };
+    }
+    const nextValue = () => {
+      const value = argv[++i];
+      if (value === undefined || value.startsWith("--")) {
+        throw new CliError(`Option ${arg} requires a value.`);
+      }
+      return value;
+    };
+    if (arg === "--project") {
+      result.projectDir = resolve(cwd, nextValue());
+    } else if (arg === "--godot") {
+      result.godotPath = nextValue();
+    } else if (arg === "--adapter") {
+      result.adapterPath = nextValue().trim();
+    } else if (arg === "--runtime") {
+      result.runtimePath = nextValue().trim();
+    } else if (arg === "--bridge-scene") {
+      result.bridgeScene = nextValue();
+    } else if (arg === "--replays-dir") {
+      explicitReplaysDir = nextValue();
+    } else if (arg === "--godot-arg" || arg.startsWith("--godot-arg=")) {
+      result.godotArgs.push(readGodotArg(arg, argv, () => ++i));
+    } else if (arg === "--repeat" || arg.startsWith("--repeat=")) {
+      const raw = arg.startsWith("--repeat=") ? arg.slice("--repeat=".length) : nextValue();
+      if (!/^\d+$/.test(raw)) {
+        throw new CliError(`'--repeat' must be an integer between 1 and ${MAX_VERIFY_REPEATS}.`);
+      }
+      const repeat = Number(raw);
+      if (repeat < 1 || repeat > MAX_VERIFY_REPEATS) {
+        throw new CliError(`'--repeat' must be an integer between 1 and ${MAX_VERIFY_REPEATS}.`);
+      }
+      result.repeat = repeat;
+    } else if (arg === "--realtime") {
+      result.realtime = true;
+    } else if (arg === "--strict-audit") {
+      result.strictAudit = true;
+    } else if (arg === "--verbose") {
+      result.verbose = true;
+    } else if (arg.startsWith("-")) {
+      throw new CliError(`Unknown verify-replay option: ${arg}`);
+    } else if (!result.target) {
+      result.target = arg;
+    } else {
+      throw new CliError(`Unexpected argument: ${arg}`);
+    }
+  }
+  if (!result.target) {
+    throw new CliError("verify-replay requires a replay name or path.");
+  }
+  const target = resolveBridgeTarget(result);
+  result.adapterPath = target.adapterPath;
+  result.runtimePath = target.runtimePath;
+  result.bridgeScene = target.bridgeScene;
+  if (!result.godotPath) {
+    result.godotPath = resolveGodotPath(options);
+  }
+  const envReplaysDir = (env.AGENT_PLAY_REPLAYS_DIR ?? "").trim();
+  if (explicitReplaysDir) {
+    result.replaysDir = resolve(cwd, explicitReplaysDir);
+  } else if (envReplaysDir) {
+    result.replaysDir = resolve(cwd, envReplaysDir);
+  } else {
+    result.replaysDir = resolve(result.projectDir, ".agent-play", "replays");
+  }
+  return result;
 }
 
 function parseInitAdapterArgs(argv, { cwd }) {
@@ -273,6 +382,7 @@ function parseServeArgs(argv, options) {
     bridgeScene: (env.AGENT_PLAY_BRIDGE_SCENE ?? "").trim(),
     replaysDir: "",
     godotArgs: [],
+    strictAudit: parseEnvFlag(env.AGENT_PLAY_STRICT_AUDIT),
     verbose: false,
   };
   let explicitReplaysDir = "";
@@ -305,6 +415,8 @@ function parseServeArgs(argv, options) {
       result.bridgeScene = nextValue().trim();
     } else if (arg === "--replays-dir") {
       explicitReplaysDir = nextValue();
+    } else if (arg === "--strict-audit") {
+      result.strictAudit = true;
     } else if (arg === "--verbose") {
       result.verbose = true;
     } else {

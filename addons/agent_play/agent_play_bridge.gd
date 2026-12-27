@@ -3,7 +3,7 @@ extends Node
 ## Headless stdin/stdout protocol bridge. Reads one JSON command per stdin line and writes one
 ## marker-prefixed JSON response per stdout line (@agent-play {...}); unrelated stdout lines are game
 ## logs ignored by the client. Commands: manifest, scenarios, reset, observe, step, run_until,
-## replay and replay_verify.
+## replay, replay_verify and audit.
 ##
 ## Add the game adapter as a direct child node implementing the GDScript adapter contract (or assign
 ## adapter_path / call configure before adding the bridge to the tree). The same file is used by
@@ -73,7 +73,10 @@ func _ready() -> void:
 		return
 	_stdin_thread = Thread.new()
 	_stdin_thread.start(_read_stdin_loop)
-	_write_line("{\"ready\":true,\"protocolVersion\":" + str(PROTOCOL_VERSION) + "}")
+	var ready_line := "{\"ready\":true,\"protocolVersion\":" + str(PROTOCOL_VERSION)
+	if _harness != null and not _harness.audit_warnings.is_empty():
+		ready_line += ",\"warnings\":" + _json.encode(_harness.audit_warnings)
+	_write_line(ready_line + "}")
 
 func _process(_delta: float) -> void:
 	if _busy or _shutting_down:
@@ -114,7 +117,14 @@ func _initialize_bridge() -> String:
 	var harness_error: String = harness.configure(adapter)
 	if harness_error != "":
 		return harness_error
+	harness.audit_strict = _strict_audit_enabled()
+	if harness.audit_strict and not harness.audit_warnings.is_empty():
+		return "Determinism audit failed in strict mode: " + harness.format_audit_warnings()
 	return ""
+
+func _strict_audit_enabled() -> bool:
+	var value := OS.get_environment("AGENT_PLAY_STRICT_AUDIT").strip_edges().to_lower()
+	return value == "1" or value == "true" or value == "yes" or value == "on"
 
 func _resolve_adapter():
 	if _configured_adapter != null:
@@ -256,7 +266,18 @@ func _execute(command: String, request: Dictionary) -> Dictionary:
 		"replay_verify":
 			var verify_result = await _cmd_replay_verify(request)
 			return verify_result
+		"audit":
+			return _cmd_audit()
 	return _fail("Unknown command '%s'." % command)
+
+func _cmd_audit() -> Dictionary:
+	var harness = _require_harness()
+	if harness == null:
+		return _fail("The agent play harness is not available.")
+	return _ok(
+		"\"strict\":" + ("true" if bool(harness.audit_strict) else "false")
+		+ ",\"warnings\":" + _json.encode(harness.audit_warnings)
+	)
 
 func _cmd_reset(request: Dictionary) -> Dictionary:
 	var seed_property := _require_property(request, "seed")
