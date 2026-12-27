@@ -1,20 +1,29 @@
 # godot-agent-play
 
-Deterministic headless agent play, scripted policies and replay verification for Godot 4 .NET games,
-exposed over MCP (Model Context Protocol).
+Deterministic headless agent play, scripted policies and replay verification for Godot 4 games,
+exposed over MCP (Model Context Protocol). Works with standard Godot and Godot .NET builds.
 
 `godot-agent-play` lets an AI agent or a test harness drive a Godot game without a window: start a
 seeded run, step fixed physics ticks with explicit actions, drive scripted policies until a condition
 holds, capture canonical observations and verify deterministic replays byte-for-byte. Game rules stay
-in a game-owned adapter; the harness, bridge, condition parser, replay format and MCP server are
-generic.
+in a game-owned GDScript adapter; the harness, bridge, condition parser, replay format and MCP server
+are generic.
+
+The in-engine runtime is GDScript (Godot 4.2+) and ships in **two launch modes from one source**:
+
+- **Default: no-addon runtime.** The MCP server launches the runtime bundled in the package outside
+  your project with `--script`. Nothing is copied into the game and nothing is committed to the
+  game repository; only a small adapter script lives under `res://AgentPlay/`.
+- **Optional: addon mode.** `install-addon` copies the same GDScript files into
+  `res://addons/agent_play/` and the server pins them with `--runtime` (or an editor-authored bridge
+  scene uses `agent_play_bridge.gd`).
 
 ## Features
 
-- **Game-owned adapter boundary** (`IAgentPlayAdapter`): start/stop seeded runs, normalize actions,
-  apply one action per fixed tick, capture canonical observation JSON plus condition metrics, and
-  resolve policies.
-- **Headless harness and bridge** (`addons/agent_play/Godot`): freezes the scene tree between calls,
+- **Game-owned GDScript adapter contract** (duck-typed methods, no base class): start/stop seeded
+  runs, normalize actions, apply one action per fixed tick, capture canonical observation JSON plus
+  condition metrics, and resolve policies.
+- **Headless harness and bridge** (`addons/agent_play/*.gd`): freezes the scene tree between calls,
   processes the harness before gameplay nodes, and speaks a line protocol over stdin/stdout.
 - **Local MCP server** (`mcp-server`): stdio JSON-RPC server with `reset`, `observe`, `step`,
   `run_until`, `list_scenarios`, `save_replay` and `load_replay`, with tool schemas generated from
@@ -35,63 +44,48 @@ play and regression.
 The reference fixture driven over stdio MCP by `node mcp-server/examples/demo-flow.mjs`: list
 scenarios, reset, observe, run `first-kill`, save the replay and verify it byte-for-byte.
 
-![ai-director-demo chase-15s scenario captured with AgentPlayRunner](docs/media/ai-director-demo-chase.gif)
-
-The `chase-15s` scenario (seed `111111`, `chase_shoot` policy) in the open-source
-[`ai-director-demo`](https://github.com/sighmonk/ai-director-demo) consumer: 15 simulated seconds
-driven by the adapter, 4 kills and 20 damage taken. The clip is rendered with Godot Movie Maker at
-`--fixed-fps 60`; the gameplay runs headless through the same runner scene and MCP bridge.
-
-More media (MP4, before/after stills, MCP tool schemas) and exact capture/reproduction commands are
-in [docs/media/README.md](docs/media/README.md).
+More media and reproduction commands are in [docs/media/README.md](docs/media/README.md).
 
 ## Requirements
 
 | Component | Version |
 | --- | --- |
-| Godot | 4.8.x .NET (primary) or 4.7.x .NET (compatibility); use the console executable on Windows for headless output |
-| .NET SDK | 10 for Godot 4.8 projects; 8 or newer for Godot 4.7 projects |
+| Godot | 4.2 minimum; 4.8 primary. Standard or .NET build; on Windows use the console executable for headless output |
 | Node.js | 22 or newer (22 and 24 are tested) |
+
+No .NET SDK is required: the runtime is GDScript and is not compiled.
 
 ## Compatibility
 
-| Godot | Status | .NET target | Notes |
-| --- | --- | --- | --- |
-| 4.8.x .NET | Supported (primary) | `net10.0` | Matches `Godot.NET.Sdk` `4.8.0`; `Build & Test` runs 4.8.0 with .NET 10 and Node 22, the compatibility matrix also runs Node 24. |
-| 4.7.x .NET | Supported | `net8.0` | The compatibility matrix runs 4.7.2 with .NET 8 and Node 22 and 24. |
-| 4.6.x and older 4.x .NET | Not supported | — | Untested; use Godot 4.7 or 4.8. |
-| 4.x standard (GDScript-only) | Not supported | — | The addon is C# and cannot load in builds without .NET; tracked in [#27](https://github.com/sighmonk/godot-agent-play/issues/27). |
-| 3.x (legacy Mono) | Not supported | — | Different engine module and API. |
-
-The addon source is compiled inside your game project, so use the `Godot.NET.Sdk` version that
-matches your engine: `4.7.x` with a Godot 4.7 project and `net8.0` (or newer), `4.8.0` with a
-Godot 4.8 project and `net10.0`. This repository pins `Godot.NET.Sdk` `4.8.0` and `net10.0` in its
-csproj files; the CI compatibility jobs retarget a checkout to `4.7.2` and `net8.0` before building.
+| Godot | Status | Notes |
+| --- | --- | --- |
+| 4.8.x standard or .NET | Supported (primary) | `Build & Test` runs 4.8.0 standard with Node 22; the compatibility matrix also runs 4.8.0 standard with Node 24 and 4.8.0 .NET with Node 22. |
+| 4.3.x – 4.7.x standard or .NET | Supported | Minimum floor is 4.2; 4.7 is no longer part of CI after the GDScript port, so report issues with the compatibility form. |
+| 4.2.x standard or .NET | Supported (minimum) | 4.2.2 runs the sandbox, runner, bridge and MCP integration tests in CI on Linux. **Windows limitation:** the Godot 4.2 binary cannot read piped stdin (`OS.read_string_from_stdin` uses `ReadConsoleW`), so the stdio bridge refuses to start on Windows 4.2 with a clear error; use Godot 4.3+ on Windows or Linux/macOS for 4.2. |
+| 4.1 and older 4.x | Not supported | Below the GDScript runtime floor. |
+| 3.x (legacy Mono) | Not supported | Different engine module and API. |
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `addons/agent_play/Core/` | Pure C# protocol constants, manifest, observation, condition parser and replay format |
-| `addons/agent_play/Godot/` | `AgentPlayHarness`, `AgentPlayBridge`, `AgentPlayRunner` |
-| `Fixture/` | Reference adapter, bridge/runner/sandbox scenes and `FixtureSandbox.cs` |
+| `addons/agent_play/` | GDScript runtime: protocol/JSON/condition/manifest/replay helpers, `agent_play_harness.gd`, `agent_play_bridge.gd`, `agent_play_runner.gd` and the `*_main.gd` launchers |
+| `Fixture/` | Reference adapter (`FixtureAdapter.gd`) and headless self-check (`FixtureSandbox.gd`) |
 | `mcp-server/` | Dependency-free Node MCP stdio server, CLI, `examples/demo-flow.mjs` and tests |
-| `Tests/AgentPlay.Tests/` | xUnit tests for core rules (manifest, conditions, replay format) |
 | `docs/` | [Adapting your game](docs/adapting.md), [MCP clients](docs/clients.md), [protocol](docs/protocol.md), [security](docs/security.md), [demo media](docs/media/README.md) |
 | [AGENTS.md](AGENTS.md) | Instructions for AI agents and contributors: stack, verification commands, invariants, Git workflow |
 
 ## Quick start
 
 ```powershell
-dotnet build Godot.AgentPlay.sln --nologo
 godot --headless --path . --import
-godot --headless --path . res://Fixture/FixtureSandbox.tscn
-godot --headless --path . res://Fixture/FixtureRunner.tscn -- --scenario=first-kill
-node mcp-server/bin/godot-agent-play.js --project . --bridge-scene res://Fixture/FixtureBridge.tscn
+godot --headless --path . --script res://Fixture/FixtureSandbox.gd
+godot --headless --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://Fixture/FixtureAdapter.gd --scenario=first-kill
+node mcp-server/bin/godot-agent-play.js --project . --adapter res://Fixture/FixtureAdapter.gd
 ```
 
 The last command starts the MCP server over stdio (it waits for JSON-RPC input). Example MCP client
-configuration:
+configuration for your own game:
 
 ```json
 {
@@ -102,8 +96,8 @@ configuration:
         "C:/path/to/godot-agent-play/mcp-server/bin/godot-agent-play.js",
         "--project",
         "C:/path/to/your/game",
-        "--bridge-scene",
-        "res://Path/To/YourBridge.tscn"
+        "--adapter",
+        "res://AgentPlay/GameAdapter.gd"
       ]
     }
   }
@@ -112,15 +106,28 @@ configuration:
 
 `--godot <path>` overrides the Godot executable; otherwise `GODOT_BIN`, `GODOT_PATH`, `GODOT`, the
 common Windows console path and `godot` on `PATH` are tried in order. `--godot-arg <arg>` (repeatable,
-also `--godot-arg=<arg>`) inserts extra engine arguments before the bridge scene, for example
+also `--godot-arg=<arg>`) inserts extra engine arguments before the bridge, for example
 `--godot-arg=--fixed-fps --godot-arg=60` when the game also ticks timers or gameplay logic in
 `_Process` and needs a fixed process step for deterministic replays.
 
 The MCP server is not published to npm yet; run it from a checkout or a release artifact once one is
 published. Copy-paste configs for VS Code Copilot, Claude Code, Claude Desktop, Codex CLI, Cursor,
 Windsurf, Cline and generic stdio clients are in [docs/clients.md](docs/clients.md). Run
-`node mcp-server/bin/godot-agent-play.js config --client <name> --project <dir> --bridge-scene <res://...>`
+`node mcp-server/bin/godot-agent-play.js config --client <name> --project <dir> --adapter <res://...>`
 to print a ready-to-paste config with absolute, correctly escaped paths.
+
+## Launch modes
+
+Both modes run the same GDScript files in `addons/agent_play/`.
+
+| Mode | Command | When to use |
+| --- | --- | --- |
+| No-addon runtime (default) | `godot-agent-play --project <dir> --adapter res://AgentPlay/GameAdapter.gd` | Recommended. The server runs `<package>/addons/agent_play/agent_play_bridge_main.gd` with `--script`, so the project contains only your adapter script. |
+| Addon runtime | `godot-agent-play install-addon <dir>` then `--project <dir> --adapter res://AgentPlay/GameAdapter.gd --runtime res://addons/agent_play/agent_play_bridge_main.gd` | Pins the runtime to a copy tracked with the game, for example with submodules or strict reproducibility. |
+| Editor bridge scene | `--project <dir> --bridge-scene res://AgentPlay/Bridge.tscn` | Optional scene authored in the Godot editor: root `Node` with `res://addons/agent_play/agent_play_bridge.gd` and a child adapter node. Mutually exclusive with `--adapter`. |
+
+Environment variables `AGENT_PLAY_ADAPTER`, `AGENT_PLAY_RUNTIME` and `AGENT_PLAY_BRIDGE_SCENE` supply
+the same values as the corresponding flags.
 
 ## MCP tools
 
@@ -141,32 +148,32 @@ replay format and versioning.
 
 ## Using it in your game
 
-1. Copy the addon into your project:
-
-   ```powershell
-   node mcp-server/bin/godot-agent-play.js install-addon C:\path\to\your\game
-   ```
-
-   The command also supports `--force` to replace an existing copy.
-
-2. Generate a compiling adapter skeleton and editor steps:
+1. Generate a standalone GDScript adapter scaffold (no addon installation required):
 
    ```powershell
    node mcp-server/bin/godot-agent-play.js init-adapter C:\path\to\your\game --name MyGameAdapter
    ```
 
-   This writes `AgentPlay/MyGameAdapter*.cs` with TODOs, a manifest, canonical action helpers and
-   `AgentPlay/README.md`. Replace the TODOs with your own game rules and keep the manifest in sync.
-   See [docs/adapting.md](docs/adapting.md#scaffolding-an-adapter) and the
-   [`ai-director-demo` walkthrough](docs/adapting.md#adapting-a-real-game-ai-director-demo-walkthrough).
-3. Author a bridge scene in the Godot editor: a root node with
-   `res://addons/agent_play/Godot/AgentPlayBridge.cs` and a child adapter node, saved as
-   `res://AgentPlay/Bridge.tscn` (the generated `AgentPlay/README.md` has the exact steps). Build the
-   project and point the MCP server at the bridge scene (use the generated configs in
-   [docs/clients.md](docs/clients.md) for your MCP client).
-4. Keep the tooling out of exported games: exclude `addons/agent_play/*`, `AgentPlay/*`, your
-   bridge scene and adapter scripts in export presets, and add the export-only compile exclusion
-   shown in [docs/adapting.md](docs/adapting.md#keeping-tooling-out-of-exports).
+   This writes `AgentPlay/MyGameAdapter.gd` and `AgentPlay/README.md`. The adapter owns the manifest,
+   action normalization, observation JSON, metrics and policies, with TODOs for your game rules. The
+   command also supports `--force` to replace generated files.
+
+2. Point the MCP server at the adapter and run it with the bundled no-addon runtime:
+
+   ```powershell
+   node mcp-server/bin/godot-agent-play.js --project C:\path\to\your\game --adapter res://AgentPlay/MyGameAdapter.gd
+   ```
+
+   See [docs/adapting.md](docs/adapting.md) for the adapter contract, the two launch paths, target
+   ordering and determinism rules, and [docs/clients.md](docs/clients.md) for MCP client configs.
+
+3. Optional: if you prefer the addon inside the project, run
+   `install-addon C:\path\to\your\game`, add
+   `--runtime res://addons/agent_play/agent_play_bridge_main.gd`, or author a bridge scene in the
+   Godot editor and use `--bridge-scene` (the generated `AgentPlay/README.md` has the exact steps).
+
+4. Keep the tooling out of exported games: exclude `AgentPlay/*`, `addons/agent_play/*` and any
+   bridge scene in the export preset, and keep `.agent-play/` local.
 
 ## Determinism
 
@@ -185,17 +192,22 @@ replay format and versioning.
 ## Development
 
 ```powershell
-dotnet build Godot.AgentPlay.sln --nologo
-dotnet format Godot.AgentPlay.sln --verify-no-changes
-dotnet test Godot.AgentPlay.sln --nologo
+godot --headless --path . --import
+godot --headless --path . --script res://Fixture/FixtureSandbox.gd
+godot --headless --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://Fixture/FixtureAdapter.gd --scenario=idle-2s
+godot --headless --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://Fixture/FixtureAdapter.gd --scenario=first-kill
 node --test mcp-server/test/unit.test.mjs
 node --test mcp-server/test/integration.test.mjs
 ```
 
-CI runs the build, format check, xUnit tests, the headless fixture sandbox, both fixture scenarios
-and the Node unit and MCP integration tests in the required `Build & Test` job, plus a
-`Compatibility` matrix covering Godot 4.7.2 with .NET 8 (`net8.0`) and Node 22/24, and Godot 4.8.0
-with Node 24.
+`mcp-server/test/integration.test.mjs` spawns Godot against the fixture adapter. On Windows it needs
+Godot 4.3 or newer because Godot 4.2 cannot read piped stdin.
+
+CI runs the Godot import, the fixture sandbox, both fixture runner scenarios and the Node unit and
+MCP integration tests in the required `Build & Test` job (Godot 4.8.0 standard, Node 22). The
+`Compatibility` matrix repeats them for Godot 4.8.0 standard with Node 24, Godot 4.8.0 .NET with
+Node 22, and Godot 4.2.2 standard (`--script`/runner plus MCP integration on Linux) with Node 22 and
+Node 24.
 
 Changes follow the issue -> branch -> PR -> squash merge to main workflow described in
 [AGENTS.md](AGENTS.md); `main` requires a green CI run before merging.

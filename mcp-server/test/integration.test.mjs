@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -232,8 +232,8 @@ test("MCP server drives the fixture adapter through the full tool workflow", { t
     PACKAGE_ROOT,
     "--godot",
     godotPath,
-    "--bridge-scene",
-    "res://Fixture/FixtureBridge.tscn",
+    "--adapter",
+    "res://Fixture/FixtureAdapter.gd",
     "--replays-dir",
     replaysDir,
   ]);
@@ -489,14 +489,14 @@ test("documented MCP client configs start the server and list seven tools", { ti
     "save_replay",
     "load_replay",
   ];
-  const bridgeScene = "res://Fixture/FixtureBridge.tscn";
-  const expectedArgs = [CLI_PATH, "--project", PACKAGE_ROOT, "--bridge-scene", bridgeScene];
+  const adapterPath = "res://Fixture/FixtureAdapter.gd";
+  const expectedArgs = [CLI_PATH, "--project", PACKAGE_ROOT, "--adapter", adapterPath];
   const configs = new Map();
   for (const client of CLIENT_NAMES) {
     const config = buildClientConfig({
       client,
       projectDir: PACKAGE_ROOT,
-      bridgeScene,
+      adapterPath,
       nodePath: process.execPath,
     });
     const server = parseClientConfig(client, config.text);
@@ -527,9 +527,8 @@ test("documented MCP client configs start the server and list seven tools", { ti
   }
 });
 
-test("generated adapter scaffold builds and passes the bridge handshake", { timeout: 240000 }, async () => {
+test("generated GDScript adapter runs with the bundled no-addon runtime", { timeout: 240000 }, async () => {
   const projectDir = tempDir("gap-scaffold-smoke-");
-  const projectName = "ScaffoldSmoke";
   const adapterName = "SmokeAdapter";
   writeFileSync(
     join(projectDir, "project.godot"),
@@ -538,42 +537,12 @@ test("generated adapter scaffold builds and passes the bridge handshake", { time
       "",
       "[application]",
       "",
-      `config/name="${projectName}"`,
-      "",
-      "[dotnet]",
-      "",
-      `project/assembly_name="${projectName}"`,
-      "",
-    ].join("\n"),
-  );
-  const rootProject = readFileSync(join(PACKAGE_ROOT, "Godot.AgentPlay.csproj"), "utf8");
-  const sdkVersion = /Sdk="Godot\.NET\.Sdk\/([^"]+)"/.exec(rootProject)?.[1];
-  const targetFramework = /<TargetFramework>([^<]+)<\/TargetFramework>/.exec(rootProject)?.[1];
-  assert.ok(sdkVersion, "Godot.AgentPlay.csproj must pin Godot.NET.Sdk");
-  assert.ok(targetFramework, "Godot.AgentPlay.csproj must declare TargetFramework");
-  writeFileSync(
-    join(projectDir, `${projectName}.csproj`),
-    [
-      `<Project Sdk="Godot.NET.Sdk/${sdkVersion}">`,
-      "  <PropertyGroup>",
-      `    <TargetFramework>${targetFramework}</TargetFramework>`,
-      "    <EnableDynamicLoading>true</EnableDynamicLoading>",
-      "    <Nullable>enable</Nullable>",
-      `    <RootNamespace>${projectName}</RootNamespace>`,
-      `    <AssemblyName>${projectName}</AssemblyName>`,
-      "  </PropertyGroup>",
-      "</Project>",
+      'config/name="ScaffoldSmoke"',
       "",
     ].join("\n"),
   );
 
   const binPath = fileURLToPath(new URL("../bin/godot-agent-play.js", import.meta.url));
-  const install = spawnSync(process.execPath, [binPath, "install-addon", projectDir], {
-    cwd: PACKAGE_ROOT,
-    encoding: "utf8",
-    windowsHide: true,
-  });
-  assert.equal(install.status, 0, install.stderr);
   const scaffold = spawnSync(
     process.execPath,
     [binPath, "init-adapter", projectDir, "--name", adapterName],
@@ -581,36 +550,22 @@ test("generated adapter scaffold builds and passes the bridge handshake", { time
   );
   assert.equal(scaffold.status, 0, scaffold.stderr);
   assert.match(scaffold.stdout, new RegExp(`Created ${adapterName} adapter scaffold`));
-  assert.ok(existsSync(join(projectDir, "AgentPlay", `${adapterName}.cs`)));
+  assert.match(scaffold.stdout, /--adapter res:\/\/AgentPlay\/SmokeAdapter\.gd/);
+  assert.ok(existsSync(join(projectDir, "AgentPlay", `${adapterName}.gd`)));
+  assert.ok(!existsSync(join(projectDir, "addons", "agent_play")), "no addon installed for the default runtime");
 
-  const build = spawnSync(
-    "dotnet",
-    ["build", `${projectName}.csproj`, "--nologo", "-v", "minimal"],
-    { cwd: projectDir, encoding: "utf8", windowsHide: true, timeout: 180000 },
-  );
-  assert.equal(build.status, 0, `${build.stdout}\n${build.stderr}`);
-
-  writeFileSync(
-    join(projectDir, "smoke_bridge.gd"),
-    [
-      "extends SceneTree",
-      "",
-      "func _initialize() -> void:",
-      "\tvar bridge := Node.new()",
-      '\tbridge.name = "Bridge"',
-      '\tbridge.set_script(load("res://addons/agent_play/Godot/AgentPlayBridge.cs"))',
-      "\tvar adapter := Node.new()",
-      '\tadapter.name = "Adapter"',
-      `\tadapter.set_script(load("res://AgentPlay/${adapterName}.cs"))`,
-      "\tbridge.add_child(adapter)",
-      "\troot.add_child(bridge)",
-      "",
-    ].join("\n"),
-  );
-
+  const bridgeMain = join(PACKAGE_ROOT, "addons", "agent_play", "agent_play_bridge_main.gd");
   const bridge = startBridgeProcess(
     resolveGodotPath(),
-    ["--headless", "--path", projectDir, "--script", "res://smoke_bridge.gd"],
+    [
+      "--headless",
+      "--path",
+      projectDir,
+      "--script",
+      bridgeMain,
+      "--",
+      `--adapter=res://AgentPlay/${adapterName}.gd`,
+    ],
     projectDir,
   );
   try {
@@ -620,8 +575,9 @@ test("generated adapter scaffold builds and passes the bridge handshake", { time
     bridge.send({ id: 1, cmd: "manifest" });
     const manifest = await bridge.waitFor((message) => message.id === 1);
     assert.equal(manifest.ok, true);
-    assert.equal(manifest.manifest.name, "game");
+    assert.equal(manifest.manifest.name, "my_game");
     assert.ok(manifest.manifest.metrics.some((metric) => metric.name === "time" && metric.kind === "number"));
+    assert.ok(manifest.manifest.metrics.some((metric) => metric.name === "state" && metric.kind === "text"));
     assert.ok(manifest.manifest.policies.some((policy) => policy.name === "idle"));
     const scenario = manifest.manifest.scenarios.find((entry) => entry.id === "idle-2s");
     assert.ok(scenario, "generated manifest must declare the idle-2s scenario");
@@ -630,7 +586,7 @@ test("generated adapter scaffold builds and passes the bridge handshake", { time
     const reset = await bridge.waitFor((message) => message.id === 2);
     assert.equal(reset.ok, true);
     assert.equal(reset.tick, 0);
-    assert.equal(reset.observation.seed, scenario.seed);
+    assert.equal(reset.observation.seed, 1);
     assert.equal(reset.observation.state, "Running");
     assert.equal(reset.observation.timeSeconds, 0);
 
@@ -647,14 +603,14 @@ test("generated adapter scaffold builds and passes the bridge handshake", { time
     assert.equal(run.outcome, "condition");
     assert.equal(run.policy, "idle");
     assert.equal(run.observation.timeSeconds, 2);
-    assert.ok(run.ticksRun >= 120);
+    assert.equal(run.ticksRun, 120);
 
     bridge.send({ id: 4, cmd: "replay" });
     const replayResponse = await bridge.waitFor((message) => message.id === 4);
     assert.equal(replayResponse.ok, true);
     const replay = JSON.parse(replayResponse.replay);
     assert.equal(replay.schemaVersion, 1);
-    assert.equal(replay.seed, scenario.seed);
+    assert.equal(replay.seed, 1);
     assert.equal(replay.ticks, run.ticksRun);
     assert.equal(replay.inputs.length, replay.ticks);
     assert.equal(replay.observations.length, replay.ticks + 1);
@@ -668,5 +624,62 @@ test("generated adapter scaffold builds and passes the bridge handshake", { time
     assert.equal(bridge.stderr(), "");
   } finally {
     await bridge.close();
+  }
+});
+
+test("installed addon runtime drives the fixture adapter through MCP", { timeout: 180000 }, async () => {
+  const projectDir = tempDir("gap-addon-runtime-");
+  writeFileSync(
+    join(projectDir, "project.godot"),
+    ['config_version=5', "", "[application]", "", 'config/name="AddonRuntime"', ""].join("\n"),
+  );
+  cpSync(join(PACKAGE_ROOT, "addons", "agent_play"), join(projectDir, "addons", "agent_play"), {
+    recursive: true,
+  });
+  mkdirSync(join(projectDir, "Fixture"), { recursive: true });
+  writeFileSync(
+    join(projectDir, "Fixture", "FixtureAdapter.gd"),
+    readFileSync(join(PACKAGE_ROOT, "Fixture", "FixtureAdapter.gd"), "utf8"),
+  );
+
+  const client = startMcpClient([
+    "--project",
+    projectDir,
+    "--godot",
+    resolveGodotPath(),
+    "--adapter",
+    "res://Fixture/FixtureAdapter.gd",
+    "--runtime",
+    "res://addons/agent_play/agent_play_bridge_main.gd",
+  ]);
+  try {
+    await client.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "godot-agent-play-addon-test", version: "0.1.0" },
+    });
+    client.notify("notifications/initialized");
+    const listed = await client.request("tools/list");
+    assert.deepEqual(
+      listed.tools.map((tool) => tool.name),
+      ["reset", "observe", "step", "run_until", "list_scenarios", "save_replay", "load_replay"],
+    );
+    const scenarios = await okTool(client, "list_scenarios");
+    assert.deepEqual(scenarios.scenarios.map((scenario) => scenario.id), ["idle-2s", "first-kill"]);
+    await okTool(client, "reset", { seed: 1 });
+    const observed = await okTool(client, "observe");
+    assert.equal(observed.observation.seed, 1);
+    assert.equal(observed.observation.state, "Running");
+    const run = await okTool(client, "run_until", {
+      condition: 'time >= 0.25 or state != "Running"',
+      policy: "idle",
+      timeoutMs: 5000,
+    });
+    assert.equal(run.reached, true);
+    assert.equal(run.outcome, "condition");
+    assert.equal(run.ticksRun, 15);
+    assert.equal(client.stderr(), "");
+  } finally {
+    await client.close();
   }
 });

@@ -1,123 +1,148 @@
 # Adapting your game
 
 `godot-agent-play` is generic: the harness, bridge, condition parser, replay format and MCP server
-know nothing about your game. Your adapter owns the rules and decides how to start a seeded run,
-normalize actions, apply one action per physics tick, capture an observation and create policies.
+know nothing about your game. Your GDScript adapter owns the rules and decides how to start a seeded
+run, normalize actions, apply one action per physics tick, capture an observation and create
+policies.
 
 ## Supported Godot versions
 
-The addon is C# and requires a Godot 4 .NET editor/export build. Standard Godot builds without
-.NET cannot load C# scripts.
+The runtime is GDScript and works with both standard Godot and Godot .NET builds on Godot 4.2 or
+newer. No .NET SDK or C# project is required.
 
-| Godot | Status | .NET target | Notes |
-| --- | --- | --- | --- |
-| 4.8.x .NET | Supported (primary) | `net10.0` | `Godot.NET.Sdk` `4.8.0`; CI runs 4.8.0. |
-| 4.7.x .NET | Supported | `net8.0` | `Godot.NET.Sdk` `4.7.x`; CI runs 4.7.2 with .NET 8. |
-| 4.6.x and older 4.x .NET | Not supported | — | Untested; use Godot 4.7 or 4.8. |
-| 4.x standard (GDScript-only) | Not supported | — | Tracked in [#27](https://github.com/sighmonk/godot-agent-play/issues/27). |
-| 3.x (legacy Mono) | Not supported | — | Different engine module and API. |
+| Godot | Status | Notes |
+| --- | --- | --- |
+| 4.8.x standard or .NET | Supported (primary) | `Build & Test` runs 4.8.0 standard; the compatibility matrix also runs 4.8.0 standard and .NET. |
+| 4.3.x – 4.7.x standard or .NET | Supported | Above the 4.2 floor; report issues with the compatibility form. |
+| 4.2.x standard or .NET | Supported (minimum) | Sandbox, runner, bridge and MCP integration pass on Linux/macOS. **Windows 4.2 limitation:** Godot 4.2's `OS.read_string_from_stdin()` uses `ReadConsoleW` and cannot read piped stdin, so the stdio bridge refuses to start on Windows 4.2 with a clear error; use Godot 4.3+ on Windows. |
+| 4.1 and older 4.x | Not supported | Below the runtime floor. |
+| 3.x (legacy Mono) | Not supported | Different engine module and API. |
 
-The addon source compiles inside your game project, so use the `Godot.NET.Sdk` version matching
-your engine (`4.7.x` for Godot 4.7 with `net8.0` or newer, `4.8.0` for Godot 4.8 with `net10.0`).
-This repository pins `Godot.NET.Sdk` `4.8.0` and `net10.0` in its csproj files; its CI compatibility
-matrix retargets a checkout to `4.7.2` and `net8.0` before building and running the fixture.
+## Two launch paths, one code base
+
+The runtime lives in `addons/agent_play/` and is never required to live inside your project:
+
+- **No-addon runtime (default).** The MCP server launches the package copy of
+  `agent_play_bridge_main.gd` with `godot --headless --path <project> --script <package>/addons/agent_play/agent_play_bridge_main.gd -- --adapter=res://AgentPlay/GameAdapter.gd`.
+  Only your adapter script and `project.godot` are touched in the project; no addon folder is added
+  to the repository or export preset. The runner works the same way with
+  `<package>/addons/agent_play/agent_play_runner_main.gd`.
+- **Addon mode (optional).** `godot-agent-play install-addon <project>` copies the same GDScript
+  files into `res://addons/agent_play/`. Pass
+  `--runtime res://addons/agent_play/agent_play_bridge_main.gd` with `--adapter`, or author a bridge
+  scene with `res://addons/agent_play/agent_play_bridge.gd` and use `--bridge-scene`.
+
+Runtime modules load siblings dynamically from `get_script().resource_path.get_base_dir()` instead
+of `preload("res://addons/...")`, which is what lets the same files run from either location. Follow
+the same rule if you copy or extend runtime code.
 
 ## The adapter boundary
 
-`IAgentPlayAdapter` lives in `addons/agent_play/Core/AgentPlayAdapter.cs`:
+An adapter is a `Node` script implementing these methods (GDScript duck typing, no base class):
 
-```csharp
-public interface IAgentPlayAdapter
-{
-    AgentPlayManifest Manifest { get; }
-    bool IsRunActive { get; }
-    bool IsRunRunning { get; }
-    void StartRun(ulong seed);
-    void StopRun();
-    void ReleaseInputs();
-    string NormalizeAction(string actionJson);
-    void ApplyAction(string normalizedActionJson);
-    AgentPlayObservation Observe(long tick);
-    IAgentPlayPolicy CreatePolicy(string name, string? optionsJson);
-}
+```gdscript
+extends Node
+
+func _ready() -> void:
+    process_mode = Node.PROCESS_MODE_PAUSABLE
+
+func get_manifest() -> Dictionary: ...
+func is_run_active() -> bool: ...
+func is_run_running() -> bool: ...
+func start_run(seed: int) -> void: ...
+func stop_run() -> void: ...
+func release_inputs() -> void: ...
+func normalize_action(action_json: String) -> Dictionary: ...
+func apply_action(normalized_action_json: String) -> void: ...
+func observe(tick: int) -> Dictionary: ...
+func create_policy(name: String, options_json) -> Dictionary: ...
 ```
 
-`IAgentPlayPolicy.Decide(AgentPlayObservation observation)` returns the next action JSON object.
-Everything else is host code.
+Result dictionaries:
+
+- `normalize_action` returns `{"ok": true, "value": "<normalized action JSON>"}` or
+  `{"ok": false, "error": "<user-facing message>"}`.
+- `observe` returns `{"json": "<canonical observation JSON>", "numbers": {<metric>: <number>}, "texts": {<metric>: <string>}}`.
+  `numbers` and `texts` default to `{}` when omitted but must provide every manifest metric.
+- `create_policy` receives `options_json` as a JSON string or `null` and returns
+  `{"ok": true, "value": <policy object>}` or `{"ok": false, "error": "<message>"}`. A policy object
+  has `decide(observation: Dictionary) -> String` returning action JSON (optionally normalized by
+  the bridge through `normalize_action`).
 
 ### Lifecycle contract
 
-- **`StartRun(seed)`** resets all gameplay state deterministically for the seed and makes
-  `IsRunActive` true. Set `IsRunRunning` true when the run accepts gameplay ticks (for example a
-  `Running` state). The harness pauses the scene tree between calls, so `StartRun` runs while the
-  tree is paused and its game nodes may be paused.
-- **`StopRun()`** tears down the active run and releases injected inputs. The harness calls it on
+- **`start_run(seed)`** resets all gameplay state deterministically for the seed and makes
+  `is_run_active()` true. Set the running state true when the run accepts gameplay ticks (for
+  example a `Running` state). The harness pauses the scene tree between calls, so `start_run` runs
+  while the tree is paused and its game nodes may be paused.
+- **`stop_run()`** tears down the active run and releases injected inputs. The harness calls it on
   `reset`, on `replay_verify`, on bridge shutdown and when a run is stopped.
-- **`ReleaseInputs()`** is idempotent and clears any pressed inputs / edge-trigger state between
+- **`release_inputs()`** is idempotent and clears any pressed inputs / edge-trigger state between
   steps and on stop. The harness calls it while idle.
-- **`IsRunRunning`** is the harness pause gate. While it is false the harness keeps the tree paused
-  and `run_until` reports the run as halted (`outcome: "halted"`). If a game pauses itself by
+- **`is_run_running()`** is the harness pause gate. While it is false the harness keeps the tree
+  paused and `run_until` reports the run as halted (`outcome: "halted"`). If a game pauses itself by
   toggling this state, resume by making it true again through the next action.
-- **`NormalizeAction(actionJson)`** validates one action JSON object and returns canonical JSON
-  (fixed key order, normalized numbers, defaults filled in). Throw `FormatException` or
-  `ArgumentException` with a user-facing message for invalid input. The bridge passes normalized
-  actions back to `ApplyAction`, stores them in the replay and re-normalizes replay inputs during
-  `replay_verify`, so normalization must be idempotent.
-- **`ApplyAction(normalized)`** runs on the harness before the tick's physics frame and must not
-  advance simulation state itself; gameplay nodes advance in their own `_PhysicsProcess` during the
-  resulting fixed tick. Edge-triggered inputs such as a pause toggle belong here, using a
-  previous-action flag that `ReleaseInputs` clears.
-- **`Observe(tick)`** returns canonical observation JSON plus the exact metric names declared in the
-  manifest. Call it at tick 0 after `StartRun`, then at the start of the physics frame after each
-  applied tick. It must be a pure read of current state.
-- **`CreatePolicy(name, optionsJson)`** resolves the named policy with optional raw JSON options
-  (an object or null). Reject unknown or invalid options with a `FormatException` or
-  `ArgumentException`.
+- **`normalize_action(action_json)`** validates one action JSON object and returns canonical JSON
+  (fixed key order, normalized numbers, defaults filled in). Return `{"ok": false, "error": ...}`
+  for invalid input. The bridge passes normalized actions back to `apply_action`, stores them in
+  the replay and re-normalizes replay inputs during `replay_verify`, so normalization must be
+  idempotent.
+- **`apply_action(normalized)`** runs on the harness before the tick's physics frame and must not
+  advance simulation state itself; gameplay nodes advance in their own `_physics_process` during
+  the resulting fixed tick. Edge-triggered inputs such as a pause toggle belong here, using a
+  previous-action flag that `release_inputs` clears.
+- **`observe(tick)`** returns canonical observation JSON plus the exact metric names declared in
+  the manifest. Call it at tick 0 after `start_run`, then at the start of the physics frame after
+  each applied tick. It must be a pure read of current state.
+- **`create_policy(name, options_json)`** resolves the named policy with optional raw JSON options
+  (an object or `null`). Reject unknown policies or invalid options with an error result string.
 
 ### Timing and ordering
 
-- `AgentPlayHarness` is a `Node` with `ProcessMode.Always`. On `Configure(adapter)` it reparents a
-  `Node` adapter under itself, so the harness processes before the adapter and gameplay descendants
-  in tree order.
+- `agent_play_harness.gd` is a `Node` with `process_mode = PROCESS_MODE_ALWAYS`. On `configure()`
+  it reparents a `Node` adapter under itself, so the harness processes before the adapter and
+  gameplay descendants in tree order.
 - Make the adapter node (and its simulation descendants) `Pausable` so waiting between steps never
   advances the simulation. Do not use `Always` for gameplay nodes.
-- Each harness step applies one normalized action, unpauses the tree when `IsRunRunning` is true,
-  lets the fixed physics tick run, then captures the observation at the start of the next physics
-  frame. `StepAsync` completes after that capture.
-- The tree is paused while idle. Start/stop saves and restores the pause state that was active before
-  `Start`.
-- Godot physics flushes overlapping `Area3D` callbacks before the node `_PhysicsProcess` phase. If
-  your rules resolve competing hits, area damage or target selection, collect candidates and resolve
-  them at `SceneTree.PhysicsFrame` (or equivalent deterministic point) with stable tie-breakers
-  (combat order, sequence number, scene path) so replay results do not depend on physics overlap
-  order.
-- If gameplay also advances in `_Process` or `SceneTreeTimer`s (session clocks, spawn timers, AI
+- Each harness step applies one normalized action, unpauses the tree when `is_run_running()` is
+  true, lets the fixed physics tick run, then captures the observation at the start of the next
+  physics frame. `step_completed` completes after that capture.
+- The tree is paused while idle. Start/stop saves and restores the pause state that was active
+  before `start`.
+- Godot physics flushes overlapping `Area3D` callbacks before the node `_physics_process` phase. If
+  your rules resolve competing hits, area damage or target selection, collect candidates and
+  resolve them at `SceneTree.PhysicsFrame` (or equivalent deterministic point) with stable
+  tie-breakers (combat order, sequence number, scene path) so replay results do not depend on
+  physics overlap order.
+- If gameplay also advances in `_process` or `SceneTreeTimer`s (session clocks, spawn timers, AI
   state, pickups), launch the bridge with a fixed process step by passing
-  `--godot-arg=--fixed-fps --godot-arg=60` to the server (or `--fixed-fps 60` before the scene path
-  for a headless runner). Without it process deltas follow wall-clock frame pacing and replay
+  `--godot-arg=--fixed-fps --godot-arg=60` to the server (or `--fixed-fps 60` before `--script` for
+  a headless runner). Without it process deltas follow wall-clock frame pacing and replay
   verification can diverge even when physics ticks are fixed; prefer moving gameplay timing into
-  `_PhysicsProcess` or an injected tick clock where practical.
+  `_physics_process` or an injected tick clock where practical.
 
 ## Manifest
 
-`AgentPlayManifest` tells the bridge, MCP server and condition parser what the game supports:
+`get_manifest()` returns a protocol-shaped dictionary (camelCase keys). The bridge validates it
+before readiness and the MCP server validates it again before building tools:
 
-- `name`, `description`, `protocolVersion` (must be `1`), `observationSchemaVersion` (positive,
-  owned by your adapter), `actionSchemaJson` and `observationSchemaJson` (JSON schema objects),
-  `defaultPolicy` (nullable, must exist in `policies`).
-- `Metrics`: unique identifier names (letters, digits, underscore; `and`/`or` reserved) with
-  `Number` or `Text` kind and a description. Observation numbers/texts must provide every declared
-  metric.
-- `Policies`: unique names, description and optional `OptionsSchemaJson` object schema.
-- `Scenarios`: unique ids, description, seed, policy, condition, `timeoutMs` (100–60000) and optional
-  `OptionsJson` object. Conditions are parsed and validated at bridge startup.
+- `name`, `description`, `protocolVersion` (`1`), `observationSchemaVersion` (positive integer,
+  owned by your adapter), `actionSchema` and `observationSchema` (JSON schema objects),
+  `defaultPolicy` (string or `null`, must exist in `policies`).
+- `metrics`: array of `{"name", "kind", "description"}` entries. Names are unique identifiers
+  (letters, digits, underscore; `and`/`or` reserved), kind is `"number"` or `"text"`, and every
+  metric must be emitted by `observe`.
+- `policies`: array of `{"name", "description", "optionsSchema"?}` entries with unique names.
+- `scenarios`: array of `{"id", "description", "seed", "policy", "condition", "timeoutMs", "options"?}`
+  entries with unique ids. `timeoutMs` is 100–60000; `options` is a JSON object. Conditions are
+  parsed and validated at bridge startup.
 
-`AgentPlayManifestValidator.Validate` runs in the bridge before readiness, and the MCP server
-validates the serialized manifest again before building tools.
+`agent_play_manifest.gd` performs the validation; `agent_play_json.gd` provides the canonical JSON
+encoder shared by the bridge and fixture.
 
 ### Reference manifest
 
-`Fixture/FixtureAdapter.cs` declares:
+`Fixture/FixtureAdapter.gd` declares:
 
 | Metric | Kind | Meaning |
 | --- | --- | --- |
@@ -139,14 +164,16 @@ Conditions are boolean expressions over manifest metrics:
 - Text metrics support `==` and `!=` with a bare or quoted value (case-insensitive).
 - `and` binds tighter than `or`; parentheses group; keywords and metric names are
   case-insensitive; nesting depth is limited to 32.
-- A missing metric in an observation or unknown metric/operator in a condition is an error, not a
-  silent false.
+- Invalid conditions return a parse error with a position; an unknown metric/operator or a missing
+  metric in an observation is an error, not a silent false.
 
 Examples: `"time >= 2 or state != \"Running\""`, `"kills >= 3 and enemyHealth <= 0"`.
 
 ## Installing and updating
 
-Pick one distribution method so the addon version stays pinned:
+The default no-addon runtime always uses the same repository revision as the MCP server, so there is
+no version skew to manage. If you choose addon mode, pick one distribution method so the addon
+version stays pinned:
 
 - **Installer copy:** copy the addon from a checked-out release of this repository with
   `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or `godot-agent-play
@@ -154,193 +181,169 @@ Pick one distribution method so the addon version stays pinned:
   Commit the resulting `addons/agent_play/` in your game repository or track it through your
   dependency mechanism.
 - **Submodule/subtree:** add this repository as a git submodule or vendor copy at a pinned
-  tag/commit and expose `addons/agent_play` in your project (or copy it into your `addons/`
-  folder); update the pin deliberately and re-run the bridge checks.
+  tag/commit and expose `addons/agent_play` in your project; update the pin deliberately and re-run
+  the bridge checks.
 
 Do not mix an addon version with an incompatible MCP server protocol version: update both from the
 same repository revision and confirm the bridge handshake reports the expected `protocolVersion`
-(currently `1`). After updating, rebuild, run your sandbox/runner checks and `list_scenarios` +
-one replay save/load through the MCP server.
+(currently `1`). After updating, run your sandbox/runner checks and `list_scenarios` + one replay
+save/load through the MCP server.
 
 ## Scaffolding an adapter
 
-After installing the addon, generate a compiling adapter skeleton and editor instructions:
+Generate a standalone GDScript adapter skeleton and setup checklist (no addon install required):
 
 ```powershell
-node mcp-server/bin/godot-agent-play.js install-addon C:\path\to\your\game
 node mcp-server/bin/godot-agent-play.js init-adapter C:\path\to\your\game --name MyGameAdapter
 ```
 
 Use `godot-agent-play ...` instead of `node mcp-server/bin/godot-agent-play.js` when the CLI is on
-`PATH`. `--name` sets the C# class name (default `GameAdapter`; it must be a valid C# identifier)
-and `--force` overwrites files generated by an earlier run; without `--force` the command refuses
-to overwrite existing files.
+`PATH`. `--name` sets the script file and adapter name (default `GameAdapter`; it must be a valid
+GDScript identifier) and `--force` overwrites files generated by an earlier run; without `--force`
+the command refuses to overwrite existing files.
 
 `init-adapter` writes into the project:
 
 | File | Contents |
 | --- | --- |
-| `AgentPlay/<Name>.cs` | `Node` implementing `IAgentPlayAdapter`: seeded lifecycle, canonical `NormalizeAction`, `ApplyAction`, canonical observation JSON and metrics in `Observe`, policy factory and fixed-tick gameplay hooks, each with TODOs |
-| `AgentPlay/<Name>Manifest.cs` | Manifest: placeholder action/observation schemas, `state`/`tick`/`time` metrics, `idle` policy and the `idle-2s` scenario |
-| `AgentPlay/<Name>ActionJson.cs` | Canonical action JSON formatter with fixed key order and rounded numbers |
-| `AgentPlay/README.md` | Exact editor steps for the bridge and optional runner scenes, build/handshake/replay verification commands and an export exclusion snippet |
+| `AgentPlay/<Name>.gd` | Self-contained `Node` adapter: manifest, seeded lifecycle, action normalization, observation JSON and metrics, policy factory and fixed-tick gameplay hooks, each with TODOs |
+| `AgentPlay/README.md` | Setup checklist for both launch paths, optional editor scene steps, runner and replay verification commands, and export exclusions |
 
 The command never creates or edits `*.tscn`, `project.godot`, `.godot/` or any other editor-owned
-file. The generated adapter compiles as-is and answers the bridge handshake with the placeholder
-manifest; author the bridge scene in the Godot editor (see
-[Authoring the bridge scene](#authoring-the-bridge-scene)), replace the TODOs with game rules, keep
-the manifest and observation metrics in sync, then verify scenarios and replays. GDScript-only
-projects are not supported yet; see [#27](https://github.com/sighmonk/godot-agent-play/issues/27).
+file. The generated adapter parses and answers the bridge handshake with the placeholder manifest
+(`my_game`, `idle` policy, `idle-2s` scenario); replace the TODOs with game rules, keep the manifest
+and observation metrics in sync, then verify scenarios and replays.
 
-## Authoring the bridge scene
+## Authoring the bridge scene (optional addon mode)
 
-Do not create or edit `.tscn` files by hand; Godot owns scenes. In the Godot editor:
+Do not create or edit `.tscn` files by hand; Godot owns scenes. Only needed if you prefer an
+editor-authored scene over `--adapter`; the default runtime needs no scene. In the Godot editor:
 
 1. Copy the addon into your project (from this repository run
    `node mcp-server/bin/godot-agent-play.js install-addon <project>`, or `godot-agent-play
    install-addon <project>` when the CLI is installed; use `--force` to replace an existing copy).
-   The repository is not published to the npm registry yet, so the CLI is run from a checkout.
-   Run `init-adapter` if you want the generated adapter files; the generated `AgentPlay/README.md`
-   repeats these steps with the generated paths.
 2. Create a new scene whose root is a `Node` and attach
-   `res://addons/agent_play/Godot/AgentPlayBridge.cs` (you can set `_adapterPath` or use a direct
-   child adapter).
-3. Add a child `Node` implementing `IAgentPlayAdapter` and attach your adapter script (for example
-   `res://AgentPlay/MyGameAdapter.cs` from `init-adapter`). The bridge finds the first direct child
-   implementing the interface, reparents it under the harness and validates its manifest in
-   `_Ready`.
-4. Save the scene (for example `res://AgentPlay/Bridge.tscn`). See `Fixture/FixtureBridge.tscn`
-   for the reference layout.
-5. Build the project with `dotnet build` so the C# types load, then pass
-   `--bridge-scene res://AgentPlay/Bridge.tscn` (or `AGENT_PLAY_BRIDGE_SCENE`) to the MCP server.
+   `res://addons/agent_play/agent_play_bridge.gd` (the exported `adapter_path` can point to the
+   adapter, or the bridge finds a direct child implementing the adapter methods).
+3. Add a child `Node` and attach your adapter script (for example
+   `res://AgentPlay/MyGameAdapter.gd` from `init-adapter`). The bridge finds the first direct child
+   with the adapter methods, reparents it under the harness and validates its manifest in `_ready`.
+4. Save the scene (for example `res://AgentPlay/Bridge.tscn`) and pass
+   `--bridge-scene res://AgentPlay/Bridge.tscn` (or `AGENT_PLAY_BRIDGE_SCENE`) to the MCP server
+   instead of `--adapter`.
 
 The bridge reads JSON commands from stdin, writes `@agent-play <json>` lines to stdout and ignores
 other stdout lines as game logs. The first line is the readiness handshake. See
-[protocol.md](protocol.md) for shapes and errors.
+[protocol.md](protocol.md) for shapes, launch commands and errors.
 
-## Adapting a real game: ai-director-demo walkthrough
+## Real-game adaptation notes
 
-[`ai-director-demo`](https://github.com/sighmonk/ai-director-demo) is a second open-source consumer
-(a 2D top-down shooter) and the real-world reference integration. Its adapter, scenes and adoption
-notes live in [`Docs/agent-play.md`](https://github.com/sighmonk/ai-director-demo/blob/main/Docs/agent-play.md)
-(merged in [`sighmonk/ai-director-demo#68`](https://github.com/sighmonk/ai-director-demo/pull/68));
-end-to-end validation is reported in
-[`sighmonk/still-standing#182`](https://github.com/sighmonk/still-standing/issues/182), and the
-captured demo media is in [docs/media/README.md](media/README.md) (see also
-[#7](https://github.com/sighmonk/godot-agent-play/issues/7)).
+The reference fixture is the smallest complete adapter. A real game follows the same shape:
 
-The adaptation follows the same shape `init-adapter` generates:
-
-1. **Pin the addon.** Copy `addons/agent_play/` from a `godot-agent-play` revision or checkout into
-   the game (or vendor it as a submodule), and exclude it from exported assemblies and export
-   presets. The demo's `Player` reads an `IPlayerInput` implementation that the adapter writes
-   normalized `moveX`/`moveY`/`aimX`/`aimY`/`shoot` actions into; the canonical action JSON lives
-   in `AgentPlayActionJson.cs`.
-2. **Write the manifest first.** Declare the action schema, observation schema, condition metrics
-   (`state`, `directorState`, `time`, `kills`, `health`, ...), policies (`chase_shoot` with options,
-   `idle`) and scenarios (`idle-10s`, `chase-15s`, `first-kill`) with stable seeds. The bridge
-   validates the manifest and every scenario condition at startup.
-3. **Make reset hooks deterministic.** `StartRun(seed)` seeds gameplay RNGs (`DungeonGenerator`,
-   `Director`, enemy and pickup managers) and resets session state; `StopRun()` frees generated
-   nodes and clears managers so nothing leaks into the next run. `Observe` reads live game state
-   into canonical JSON and the metric dictionaries.
-4. **Keep simulation fixed.** Part of the demo's gameplay advances in `_Process`, so the bridge is
-   started with `--godot-arg=--fixed-fps --godot-arg=60` (or the runner scene with `--fixed-fps
-   60`: `godot --headless --path . --fixed-fps 60 res://Src/AgentPlay/AgentPlayRunner.tscn --
-   --scenario=chase-15s`). Pause-safe lifetimes use `_PhysicsProcess` instead of
-   `SceneTreeTimer`, and physics-dependent room separation is replaced by a fixed-step solver so
-   replay verification stays byte-identical.
-5. **Author the scenes in the editor.** Create `AiDirectorAgentPlayBridge.tscn` (root
-   `AgentPlayBridge`, child adapter) and `AiDirectorAgentPlayRunner.tscn` (root `AgentPlayRunner`,
-   child adapter), and keep both out of export presets.
-6. **Verify end to end.** `list_scenarios` lists the manifest scenarios, `run_until` reaches
-   `chase-15s` (the runner reports `DONE seed=111111 ticks=901 policy=chase_shoot reached=true`),
-   `save_replay` + `load_replay` report `matches: true` with `firstDifference: null`, and repeated
-   runs produce the same observation trace. Movie Maker frames captured from the runner scene are
-   in [docs/media/README.md](media/README.md).
+1. **Write the manifest first.** Declare the action schema, observation schema, condition metrics,
+   policies with option schemas and deterministic scenarios with stable seeds. The bridge validates
+   the manifest and every scenario condition at startup.
+2. **Make reset hooks deterministic.** `start_run(seed)` seeds all gameplay RNGs, spawners and
+   session clocks and resets entities, score and timers; `stop_run()` frees generated nodes and
+   clears managers so nothing leaks into the next run.
+3. **Map inputs without advancing state.** `apply_action` writes normalized inputs into a player
+   input object or queue; gameplay advances only in fixed physics ticks. Pause toggles are rising
+   edge triggered and cleared by `release_inputs()`.
+4. **Keep simulation fixed.** Move gameplay timing into `_physics_process` with fixed values, avoid
+   wall-clock time and frame `delta` for rules, and use stable ordering for contacts and target
+   selection. If `_process` still drives gameplay, pass `--godot-arg=--fixed-fps --godot-arg=60`
+   (or `--fixed-fps 60` for the runner).
+5. **Keep JSON canonical.** Emit fixed key order and rounded numbers (see `agent_play_json.gd` and
+   `FixtureAdapter.gd`); replay verification compares observation strings byte-for-byte.
+6. **Verify end to end.** Run the sandbox/runner, then `list_scenarios`, `run_until` for each
+   scenario, `save_replay` + `load_replay` (`matches: true`, `firstDifference: null`) and repeated
+   runs with identical traces.
 
 ## Checklist for a new adapter
 
-- [ ] `addons/agent_play/` comes from a pinned `godot-agent-play` revision and is updated together
-      with the MCP server and protocol version.
-- [ ] `StartRun(seed)` resets every piece of gameplay state deterministically and `StopRun()` frees
-      run nodes and inputs; two runs of the same scenario produce identical observations.
-- [ ] `IsRunRunning` is false when the run is over (for example `Dead`/`TimeUp`) and true while
-      gameplay ticks should advance; adapter and gameplay nodes stay `Pausable`.
-- [ ] `NormalizeAction` accepts only manifest action fields, rejects unknown, duplicate or invalid
-      values with user-facing exceptions, fills defaults, emits fixed key order with rounded
+- [ ] `start_run(seed)` resets every piece of gameplay state deterministically and `stop_run()`
+      frees run nodes and inputs; two runs of the same scenario produce identical observations.
+- [ ] The adapter node and gameplay nodes are `PROCESS_MODE_PAUSABLE`; `is_run_running()` is false
+      when the run is over (for example `Dead`/`TimeUp`) and true while gameplay ticks should
+      advance.
+- [ ] `normalize_action` accepts only manifest action fields, rejects unknown or invalid values
+      with `{"ok": false, "error": ...}`, fills defaults, emits fixed key order with rounded
       numbers, and is idempotent.
-- [ ] `ApplyAction` maps normalized actions to inputs without advancing state; `ReleaseInputs`
+- [ ] `apply_action` maps normalized actions to inputs without advancing state; `release_inputs`
       clears pressed inputs and edge triggers and is idempotent.
-- [ ] `Observe(tick)` is a pure read, writes canonical fixed-key JSON, includes every manifest
-      metric in `Numbers`/`Texts` with matching names and kinds, and never mutates state.
-- [ ] `CreatePolicy` rejects unknown policies and invalid options and validates option schemas; the
-      manifest `defaultPolicy` exists.
+- [ ] `observe(tick)` is a pure read, writes canonical fixed-key JSON, includes every manifest
+      metric in `numbers`/`texts` with matching names and kinds, and never mutates state.
+- [ ] `create_policy` rejects unknown policies and invalid options; the manifest `defaultPolicy`
+      exists; each policy implements `decide(observation) -> String`.
 - [ ] Manifest action/observation schemas, metrics, policies and scenarios match the adapter;
       scenario conditions parse and are reachable within `timeoutMs`.
 - [ ] Gameplay rules use no wall-clock time, unseeded randomness or frame `delta`; gameplay driven
-      from `_Process` runs with `--fixed-fps` or moves to fixed physics ticks.
-- [ ] The bridge and optional runner scenes are authored in the Godot editor, answer
-      `{"ready":true,"protocolVersion":1}`, and are excluded from export presets.
-- [ ] The `.csproj` excludes `addons/agent_play/**/*.cs`, adapter scripts and bridge/runner scenes
-      from `ExportDebug`/`ExportRelease`; `.agent-play/` is in `.gitignore`.
+      from `_process` runs with `--fixed-fps` or moves to fixed physics ticks.
+- [ ] The adapter answers `{"ready":true,"protocolVersion":1}` through the chosen launch mode
+      (no-addon `--adapter` or addon `--runtime`/`--bridge-scene`).
+- [ ] `AgentPlay/*`, `addons/agent_play/*` and bridge scenes are excluded from export presets;
+      `.agent-play/` is in `.gitignore`.
 - [ ] `list_scenarios`, `run_until` for each scenario, `save_replay` + `load_replay` (`matches:
-      true`, `firstDifference: null`) and a repeated run pass; docs or media are updated if you
-      publish the integration.
+      true`, `firstDifference: null`) and a repeated run pass.
 
-## Headless runner scenes
+## Headless runner
 
-`AgentPlayRunner` (`addons/agent_play/Godot/AgentPlayRunner.cs`) is a Node script for CI and local
-checks. Author a scene with the runner as root and your adapter as a direct child (see
-`Fixture/FixtureRunner.tscn`), then run:
+`agent_play_runner.gd` with `agent_play_runner_main.gd` is a headless runner for CI and local
+checks. It takes `--adapter=res://...` or uses a direct child adapter node and runs with either the
+bundled package launcher or the addon launcher:
 
 ```powershell
-godot --headless --path . res://AgentPlay/Runner.tscn -- --scenario=first-kill
-godot --headless --path . res://AgentPlay/Runner.tscn -- --seed=7 --policy=chase_attack --options={"stopDistance":0.5} --until="kills >= 1" --ticks=600
+# bundled runtime (no addon installed)
+godot --headless --path . --script <godot-agent-play>/addons/agent_play/agent_play_runner_main.gd -- --adapter=res://AgentPlay/GameAdapter.gd --scenario=first-kill
+
+# addon runtime
+godot --headless --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://AgentPlay/GameAdapter.gd --scenario=first-kill
+
+# explicit args (handy for ad-hoc checks)
+godot --headless --path . --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://Fixture/FixtureAdapter.gd --seed=7 --policy=chase_attack --options={"stopDistance":0.5} --until="kills >= 1" --ticks=600
 ```
 
-Arguments are `--seed=<uint64>`, `--scenario=<id>`, `--policy=<name>`, `--options=<json>`,
-`--until=<condition>` and `--ticks=<n>`; explicit arguments override scenario values. The runner
-prints `OBS <observation json>` per captured observation, then `DONE ...` and exits 0, or prints
-`FAIL <message>` and exits 1 (including when a condition is not reached within the tick budget).
+Arguments are `--adapter=<res://script>`, `--seed=<uint64>`, `--scenario=<id>`, `--policy=<name>`,
+`--options=<json>`, `--until=<condition>` and `--ticks=<n>`; explicit arguments override scenario
+values. The runner prints `OBS <observation json>` per captured observation, then a line starting
+with `DONE` (seed, ticks, policy, reach status) and exits 0, or prints `FAIL <message>` and exits 1
+(including when a condition is not reached within the tick budget).
 
 ## Fixture sandbox
 
-`Fixture/FixtureSandbox.cs` (scene `Fixture/FixtureSandbox.tscn`) checks seeded determinism, action
-normalization, pause/resume, batch vs single stepping parity, 10 repeated runs with identical
-canonical traces, scenario execution, condition evaluation and replay build/verify without the MCP
-server:
+`Fixture/FixtureSandbox.gd` checks the core rules and reference adapter without the MCP server:
+seeded determinism, action normalization, pause/resume, batch vs single stepping parity, 10 repeated
+runs with identical canonical traces, scenario execution, condition evaluation, manifest
+validation, canonical JSON formatting and replay build/verify:
 
 ```powershell
-godot --headless --path . res://Fixture/FixtureSandbox.tscn
+godot --headless --path . --script res://Fixture/FixtureSandbox.gd
 ```
 
 It prints `[FixtureSandbox] PASS ...` and exits 0, or `[FixtureSandbox] FAIL ...` and exits 1.
 
 ## Keeping tooling out of exports
 
-The addon, bridge scenes, adapter scripts and replay files are development-only:
+The runtime, bridge scenes, adapter scripts and replay files are development-only:
 
-1. In the Godot editor export preset, exclude `addons/agent_play/*`, your bridge/runner scenes and
-   any adapter scripts.
-2. Add an export-only compile exclusion to your `.csproj` so the addon is not compiled into
-   exported assemblies:
-
-   ```xml
-   <ItemGroup>
-     <Compile Remove="addons/agent_play/**/*.cs"
-              Condition="'$(Configuration)' == 'ExportDebug' or '$(Configuration)' == 'ExportRelease'" />
-   </ItemGroup>
-   ```
-
+1. In the Godot editor export preset, exclude `addons/agent_play/*` (addon mode), `AgentPlay/*` and
+   any bridge/runner scenes.
+2. Ensure the exported main scene, autoloads and shipped resources never load the bridge, runner or
+   adapter scripts.
 3. Keep `.agent-play/` (or your `--replays-dir`) in `.gitignore` as local state.
-4. Do not load the bridge or adapter in your shipped main scene.
-
-`AgentPlayRunner` also compiles into Debug builds; keep it out of exported scenes and builds as
-above (it only runs when its scene is explicitly launched).
+4. With the default no-addon runtime nothing was added to the project except your adapter; exclude
+   `AgentPlay/` and you are done.
 
 ## Limitations and tips
 
+- **Windows + Godot 4.2:** the stdio bridge cannot read piped stdin; it exits with a clear error.
+  Sandbox and runner still work on Windows 4.2; use Godot 4.3+ for the MCP bridge on Windows.
+- **Duplicate action fields:** Godot's JSON parser collapses duplicate object keys, so adapters
+  cannot detect duplicate fields the way a streaming JSON parser can. Keep action schemas strict
+  and document field uniqueness.
+- **UTF-8 chunk splits on 4.2/4.3:** stdio reads arrive in small chunks on older versions; a
+  multi-byte character split across a read boundary can be corrupted. Keep actions and commands
+  ASCII JSON where possible (the fixture and generated adapters do).
 - Conditions are statically checked against the manifest at startup and on each `run_until`; keep
   metric names stable when scenarios reference them.
 - `run_until` real-time timeout bounds wall-clock time; the bridge also caps ticks using the
@@ -349,5 +352,7 @@ above (it only runs when its scene is explicitly launched).
   actions applied since the last reset.
 - The observation `tick` is the harness tick; if a pause action consumes a tick without a simulation
   step, `time` may stay unchanged while `tick` advances.
-- Keep canonical JSON formatting stable (fixed key order, rounded numbers, invariant culture) so
-  replay comparisons stay byte-identical across platforms.
+- Keep canonical JSON formatting stable (fixed key order, rounded numbers) so replay comparisons
+  stay byte-identical across platforms. `agent_play_json.gd` is the reference encoder; Godot 4.2's
+  built-in `JSON.stringify` prints whole floats as `1` while 4.8 prints `1.0`, so use the provided
+  helpers instead.
