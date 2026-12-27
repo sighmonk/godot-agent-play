@@ -116,7 +116,7 @@ func _run_checks() -> void:
 	harness.stop()
 
 	await _verify_determinism(harness, adapter)
-	await _verify_replay_round_trip(harness, adapter)
+	await _verify_replay_round_trip(harness, adapter, manifest)
 	await _verify_repeated_runs(harness, adapter)
 	await _verify_scenario(harness, adapter, manifest, "idle-2s")
 	await _verify_scenario(harness, adapter, manifest, "first-kill")
@@ -317,7 +317,7 @@ func _verify_determinism(harness, adapter) -> void:
 	check(_trace_matches(batch_trace, single_trace), "batch vs single trace")
 	check(batch_trace[batch_trace.size() - 1] == batch_final, "batch trace matches final")
 
-func _verify_replay_round_trip(harness, adapter) -> void:
+func _verify_replay_round_trip(harness, adapter, manifest) -> void:
 	var inputs := PackedStringArray()
 	check(harness.start(24301) == "", "start replay run")
 	for i in range(80):
@@ -328,14 +328,24 @@ func _verify_replay_round_trip(harness, adapter) -> void:
 		if float(harness.observe()["numbers"]["kills"]) >= 1.0:
 			break
 	var observations: PackedStringArray = harness.trace.duplicate()
-	var replay_result: Dictionary = _replay_format.build(harness.seed_value, inputs, observations)
+	var metadata := _replay_metadata(manifest)
+	var replay_result: Dictionary = _replay_format.build(harness.seed_value, inputs, observations, metadata)
 	check(bool(replay_result["ok"]), "replay build: " + str(replay_result.get("error", "")))
 	var replay_text: String = str(replay_result.get("replay", ""))
 	var parsed: Dictionary = _replay_format.parse(replay_text)
 	check(bool(parsed["ok"]), "replay parse: " + str(parsed.get("error", "")))
+	check(int(parsed.get("schemaVersion", 0)) == 2, "replay schema version 2")
 	check(int(parsed.get("seed", -1)) == 24301, "replay seed")
 	check(int(parsed.get("inputs", PackedStringArray()).size() if parsed.has("inputs") else -1) == inputs.size(), "replay tick count")
 	check(parsed["observations"].size() == inputs.size() + 1, "replay observations count")
+	var parsed_metadata = parsed.get("metadata", null)
+	check(typeof(parsed_metadata) == TYPE_DICTIONARY, "replay metadata round-trips")
+	if typeof(parsed_metadata) == TYPE_DICTIONARY:
+		check(str(parsed_metadata.get("adapter", "")) == "fixture", "replay metadata adapter")
+		check(int(parsed_metadata.get("protocolVersion", 0)) == 1, "replay metadata protocolVersion")
+		check(int(parsed_metadata.get("observationSchemaVersion", 0)) == 1, "replay metadata observationSchemaVersion")
+		check(str(parsed_metadata.get("manifestHash", "")) == str(metadata["manifestHash"]), "replay metadata manifestHash")
+		check(str(parsed_metadata.get("godotVersion", "")) == str(metadata["godotVersion"]), "replay metadata godotVersion")
 	harness.stop()
 	check(harness.start(int(parsed["seed"])) == "", "start replay verification run")
 	await harness.step_actions(parsed["inputs"])
@@ -447,18 +457,124 @@ func _verify_conditions(manifest) -> void:
 	check(missing_metric.error_message != "", "missing metric sets error")
 
 func _verify_core_rules(manifest) -> void:
-	var replay_result: Dictionary = _replay_format.build(
-		7,
-		PackedStringArray(["{\"moveX\":0}"]),
-		PackedStringArray(["{\"tick\":0}", "{\"tick\":1}"])
-	)
+	var metadata := _replay_metadata(manifest)
+	var inputs := PackedStringArray(["{\"moveX\":0}"])
+	var observations := PackedStringArray(["{\"tick\":0}", "{\"tick\":1}"])
+	var replay_result: Dictionary = _replay_format.build(7, inputs, observations, metadata)
 	check(bool(replay_result["ok"]), "manual replay builds")
+	var manifest_hash := str(metadata["manifestHash"])
+	var godot_version := str(metadata["godotVersion"])
+	var expected_replay := (
+		"{\"schemaVersion\":2,\"metadata\":{\"adapter\":\"fixture\",\"protocolVersion\":1,"
+		+ "\"observationSchemaVersion\":1,\"manifestHash\":\"" + manifest_hash + "\","
+		+ "\"godotVersion\":\"" + godot_version + "\"},\"seed\":7,\"ticks\":1,"
+		+ "\"inputs\":[{\"moveX\":0}],\"observations\":[{\"tick\":0},{\"tick\":1}]}"
+	)
 	check(
-		str(replay_result.get("replay", "")) == "{\"schemaVersion\":1,\"seed\":7,\"ticks\":1,\"inputs\":[{\"moveX\":0}],\"observations\":[{\"tick\":0},{\"tick\":1}]}",
+		str(replay_result.get("replay", "")) == expected_replay,
 		"replay format is canonical: " + str(replay_result.get("replay", ""))
 	)
-	var bad_replay: Dictionary = _replay_format.parse("{\"schemaVersion\":2,\"seed\":1,\"ticks\":0,\"inputs\":[],\"observations\":[{}]}")
-	check(not bool(bad_replay["ok"]) and str(bad_replay["error"]).contains("schemaVersion"), "replay rejects unsupported schema")
+	var reparsed: Dictionary = _replay_format.parse(str(replay_result.get("replay", "")))
+	check(bool(reparsed["ok"]), "v2 replay parses: " + str(reparsed.get("error", "")))
+	check(int(reparsed.get("schemaVersion", 0)) == 2, "v2 replay schemaVersion")
+	check(int(reparsed.get("seed", -1)) == 7, "v2 replay seed")
+	var reparsed_metadata = reparsed.get("metadata", null)
+	check(typeof(reparsed_metadata) == TYPE_DICTIONARY, "v2 replay metadata round-trips")
+	if typeof(reparsed_metadata) == TYPE_DICTIONARY:
+		check(str(reparsed_metadata.get("adapter", "")) == "fixture", "v2 replay metadata adapter")
+		check(int(reparsed_metadata.get("protocolVersion", 0)) == 1, "v2 replay metadata protocolVersion")
+		check(
+			int(reparsed_metadata.get("observationSchemaVersion", 0)) == 1,
+			"v2 replay metadata observationSchemaVersion"
+		)
+		check(str(reparsed_metadata.get("manifestHash", "")) == manifest_hash, "v2 replay metadata manifestHash")
+		check(str(reparsed_metadata.get("godotVersion", "")) == godot_version, "v2 replay metadata godotVersion")
+	var minimal_metadata := {
+		"adapter": "fixture",
+		"protocolVersion": 1,
+		"observationSchemaVersion": 1,
+		"manifestHash": manifest_hash,
+	}
+	var minimal_result: Dictionary = _replay_format.build(7, inputs, observations, minimal_metadata)
+	check(bool(minimal_result["ok"]), "v2 replay builds without godotVersion")
+	check(
+		not str(minimal_result.get("replay", "")).contains("godotVersion"),
+		"v2 replay omits absent godotVersion"
+	)
+	var v1_replay: Dictionary = _replay_format.parse(
+		"{\"schemaVersion\":1,\"seed\":7,\"ticks\":1,\"inputs\":[{\"moveX\":0}],\"observations\":[{\"tick\":0},{\"tick\":1}]}"
+	)
+	check(bool(v1_replay["ok"]), "v1 replay parses: " + str(v1_replay.get("error", "")))
+	check(int(v1_replay.get("schemaVersion", 0)) == 1, "v1 replay schemaVersion")
+	check(v1_replay.get("metadata", "missing") == null, "v1 replay has no metadata")
+	check(int(v1_replay.get("seed", -1)) == 7, "v1 replay seed")
+	check(v1_replay["inputs"].size() == 1 and v1_replay["observations"].size() == 2, "v1 replay entries")
+	var bad_replay: Dictionary = _replay_format.parse(
+		"{\"schemaVersion\":3,\"seed\":1,\"ticks\":0,\"inputs\":[],\"observations\":[{}]}"
+	)
+	check(
+		not bool(bad_replay["ok"]) and str(bad_replay["error"]).contains("schemaVersion"),
+		"replay rejects unsupported schema"
+	)
+	var missing_metadata: Dictionary = _replay_format.parse(
+		"{\"schemaVersion\":2,\"seed\":1,\"ticks\":0,\"inputs\":[],\"observations\":[{}]}"
+	)
+	check(
+		not bool(missing_metadata["ok"]) and str(missing_metadata["error"]).contains("metadata"),
+		"v2 replay requires metadata"
+	)
+	var v1_with_metadata: Dictionary = _replay_format.parse(
+		"{\"schemaVersion\":1,\"metadata\":{},\"seed\":1,\"ticks\":0,\"inputs\":[],\"observations\":[{}]}"
+	)
+	check(not bool(v1_with_metadata["ok"]), "v1 replay rejects metadata field")
+	var unknown_envelope_field: Dictionary = _replay_format.parse(
+		"{\"schemaVersion\":1,\"seed\":1,\"ticks\":0,\"inputs\":[],\"observations\":[{}],\"extra\":true}"
+	)
+	check(
+		not bool(unknown_envelope_field["ok"])
+		and str(unknown_envelope_field["error"]).contains("unknown field"),
+		"replay rejects unknown envelope field"
+	)
+	var invalid_metadata: Dictionary = _replay_format.parse(
+		"{\"schemaVersion\":2,\"metadata\":{\"adapter\":\"fixture\"},\"seed\":1,\"ticks\":0,\"inputs\":[],\"observations\":[{}]}"
+	)
+	check(
+		not bool(invalid_metadata["ok"])
+		and str(invalid_metadata["error"]).contains("protocolVersion"),
+		"v2 replay validates metadata fields"
+	)
+	var unknown_metadata = metadata.duplicate(true)
+	unknown_metadata["extra"] = true
+	var unknown_metadata_result: Dictionary = _replay_format.build(7, inputs, observations, unknown_metadata)
+	check(
+		not bool(unknown_metadata_result["ok"])
+		and str(unknown_metadata_result["error"]).contains("unknown field"),
+		"replay metadata rejects unknown field"
+	)
+	var missing_hash = metadata.duplicate(true)
+	missing_hash.erase("manifestHash")
+	var missing_hash_result: Dictionary = _replay_format.build(7, inputs, observations, missing_hash)
+	check(
+		not bool(missing_hash_result["ok"])
+		and str(missing_hash_result["error"]).contains("manifestHash"),
+		"replay metadata requires manifestHash"
+	)
+	var bad_schema_version = metadata.duplicate(true)
+	bad_schema_version["observationSchemaVersion"] = 0
+	var bad_schema_version_result: Dictionary = _replay_format.build(7, inputs, observations, bad_schema_version)
+	check(
+		not bool(bad_schema_version_result["ok"])
+		and str(bad_schema_version_result["error"]).contains("observationSchemaVersion"),
+		"replay metadata validates observationSchemaVersion"
+	)
+	var bad_godot_version = metadata.duplicate(true)
+	bad_godot_version["godotVersion"] = " "
+	var bad_godot_version_result: Dictionary = _replay_format.build(7, inputs, observations, bad_godot_version)
+	check(
+		not bool(bad_godot_version_result["ok"])
+		and str(bad_godot_version_result["error"]).contains("godotVersion"),
+		"replay metadata validates godotVersion"
+	)
 	var mismatched: Dictionary = _replay_format.parse("{\"schemaVersion\":1,\"seed\":1,\"ticks\":1,\"inputs\":[],\"observations\":[{}]}")
 	check(not bool(mismatched["ok"]), "replay rejects tick mismatch")
 	var wrong_obs: Dictionary = _replay_format.parse("{\"schemaVersion\":1,\"seed\":1,\"ticks\":0,\"inputs\":[],\"observations\":[]}")
@@ -514,6 +630,15 @@ func _verify_core_rules(manifest) -> void:
 		"canonical json encode: " + formatted
 	)
 	check(is_equal_approx(_json.normalize_number(-0.0000001), 0.0), "normalize small negative to zero")
+
+func _replay_metadata(manifest) -> Dictionary:
+	return {
+		"adapter": manifest.name,
+		"protocolVersion": manifest.protocol_version,
+		"observationSchemaVersion": manifest.observation_schema_version,
+		"manifestHash": manifest.to_json().sha256_text(),
+		"godotVersion": str(Engine.get_version_info().get("string", "")),
+	}
 
 func _create_adapter():
 	var adapter = _adapter_script.new()

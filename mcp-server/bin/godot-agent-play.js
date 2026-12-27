@@ -9,6 +9,7 @@ import {
 } from "../src/cli.js";
 import { buildClientConfig } from "../src/clients.js";
 import { SERVER_VERSION } from "../src/protocol.js";
+import { runReplayDiffCommand } from "../src/replay-diff.js";
 import { formatScaffoldInstructions, initAdapter, ScaffoldError } from "../src/scaffold.js";
 import { createAgentPlayServer } from "../src/server.js";
 import { verifyReplay } from "../src/verify.js";
@@ -20,7 +21,7 @@ async function main() {
   } catch (error) {
     if (error instanceof CliError) {
       process.stderr.write(`${error.message}\n\n${usage()}`);
-      process.exit(1);
+      process.exit(process.argv[2] === "replay-diff" ? 2 : 1);
     }
     throw error;
   }
@@ -88,6 +89,10 @@ async function main() {
       process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
       process.exit(1);
     }
+    return;
+  }
+  if (parsed.command === "replay-diff") {
+    process.exitCode = await runReplayDiffCommand(parsed);
     return;
   }
 

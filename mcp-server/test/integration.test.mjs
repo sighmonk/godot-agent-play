@@ -405,10 +405,26 @@ test("MCP server drives the fixture adapter through the full tool workflow", { t
     assert.equal(saved.seed, 24301);
     assert.equal(saved.ticks, partialRun.ticksRun);
     assert.equal(saved.observations, partialRun.ticksRun + 1);
+    assert.equal(saved.schemaVersion, 2);
     const savedPath = join(replaysDir, "partial-run.json");
     assert.ok(existsSync(savedPath));
     const savedFile = JSON.parse(readFileSync(savedPath, "utf8"));
-    assert.equal(savedFile.schemaVersion, 1);
+    assert.equal(savedFile.schemaVersion, 2);
+    assert.deepEqual(Object.keys(savedFile), [
+      "schemaVersion",
+      "metadata",
+      "seed",
+      "ticks",
+      "inputs",
+      "observations",
+    ]);
+    assert.equal(savedFile.metadata.adapter, "fixture");
+    assert.equal(savedFile.metadata.protocolVersion, PROTOCOL_VERSION);
+    assert.equal(savedFile.metadata.observationSchemaVersion, 1);
+    assert.match(savedFile.metadata.manifestHash, /^[0-9a-f]{64}$/);
+    assert.ok(
+      typeof savedFile.metadata.godotVersion === "string" && savedFile.metadata.godotVersion.length > 0,
+    );
     assert.equal(savedFile.seed, 24301);
     assert.equal(savedFile.ticks, saved.ticks);
     assert.equal(savedFile.inputs.length, saved.ticks);
@@ -417,6 +433,8 @@ test("MCP server drives the fixture adapter through the full tool workflow", { t
     const loaded = await okTool(client, "load_replay", { name: "partial-run" });
     assert.equal(loaded.matches, true);
     assert.equal(loaded.firstDifference, null);
+    assert.equal(loaded.schemaVersion, 2);
+    assert.deepEqual(loaded.metadata, savedFile.metadata);
     assert.equal(loaded.seed, 24301);
     assert.equal(loaded.ticks, saved.ticks);
     assert.equal(loaded.observations, saved.observations);
@@ -430,8 +448,11 @@ test("MCP server drives the fixture adapter through the full tool workflow", { t
     assert.equal(killPartial.reached, true);
     const savedKill = await okTool(client, "save_replay", { name: "kill-run" });
     assert.ok(savedKill.ticks >= killPartial.ticksRun);
+    assert.equal(savedKill.schemaVersion, 2);
     const reloaded = await okTool(client, "load_replay", { name: "kill-run" });
     assert.equal(reloaded.matches, true);
+    assert.equal(reloaded.schemaVersion, 2);
+    assert.equal(reloaded.metadata.manifestHash, savedFile.metadata.manifestHash);
 
     const killPath = join(replaysDir, "kill-run.json");
     const tampered = JSON.parse(readFileSync(killPath, "utf8"));
@@ -442,6 +463,103 @@ test("MCP server drives the fixture adapter through the full tool workflow", { t
     assert.equal(tamperedLoad.firstDifference.tick, 0);
     assert.match(tamperedLoad.firstDifference.expected, /"tampered":true/);
     assert.match(tamperedLoad.firstDifference.actual, /"seed":24301/);
+
+    const legacyV1 = { ...savedFile, schemaVersion: 1 };
+    delete legacyV1.metadata;
+    writeFileSync(join(replaysDir, "legacy-v1.json"), JSON.stringify(legacyV1));
+    const legacyLoad = await okTool(client, "load_replay", { name: "legacy-v1" });
+    assert.equal(legacyLoad.schemaVersion, 1);
+    assert.equal(legacyLoad.metadata, null);
+    assert.equal(legacyLoad.matches, true);
+    assert.equal(legacyLoad.firstDifference, null);
+    assert.equal(legacyLoad.observation.tick, saved.ticks);
+
+    const migrated = await okTool(client, "save_replay", { name: "migrated-v1" });
+    assert.equal(migrated.schemaVersion, 2);
+    assert.equal(migrated.ticks, saved.ticks);
+    const migratedFile = JSON.parse(readFileSync(join(replaysDir, "migrated-v1.json"), "utf8"));
+    assert.equal(migratedFile.schemaVersion, 2);
+    assert.deepEqual(migratedFile.metadata, savedFile.metadata);
+    const migratedLoad = await okTool(client, "load_replay", { name: "migrated-v1" });
+    assert.equal(migratedLoad.matches, true);
+    assert.equal(migratedLoad.schemaVersion, 2);
+
+    const writeVariant = (name, mutate) => {
+      const document = JSON.parse(readFileSync(killPath, "utf8"));
+      mutate(document);
+      writeFileSync(join(replaysDir, `${name}.json`), JSON.stringify(document));
+    };
+
+    await okTool(client, "reset", { seed: 7 });
+    await okTool(client, "step", { actions: { moveZ: 1 }, ticks: 2 });
+
+    writeVariant("wrong-adapter", (document) => {
+      document.metadata.adapter = "other";
+    });
+    const wrongAdapterError = await toolError(client, "load_replay", { name: "wrong-adapter" });
+    assert.match(
+      wrongAdapterError,
+      /Incompatible replay: Replay adapter 'other' does not match the current adapter 'fixture'\./,
+    );
+
+    writeVariant("wrong-observation-schema", (document) => {
+      document.metadata.observationSchemaVersion = 99;
+    });
+    const wrongSchemaError = await toolError(client, "load_replay", { name: "wrong-observation-schema" });
+    assert.match(
+      wrongSchemaError,
+      /Incompatible replay: Replay observationSchemaVersion 99 does not match the current adapter observationSchemaVersion 1\./,
+    );
+
+    writeVariant("wrong-protocol", (document) => {
+      document.metadata.protocolVersion = 2;
+    });
+    const wrongProtocolError = await toolError(client, "load_replay", { name: "wrong-protocol" });
+    assert.match(
+      wrongProtocolError,
+      /Incompatible replay: Replay protocolVersion 2 does not match the current protocolVersion 1\./,
+    );
+
+    writeVariant("wrong-manifest", (document) => {
+      document.metadata.manifestHash = "0".repeat(64);
+    });
+    const wrongManifestError = await toolError(client, "load_replay", { name: "wrong-manifest" });
+    assert.match(
+      wrongManifestError,
+      /Incompatible replay: Replay manifestHash '0{64}' does not match the current adapter manifest '[0-9a-f]{64}'; the adapter manifest changed since the replay was saved\./,
+    );
+    const preservedRun = await okTool(client, "observe");
+    assert.equal(preservedRun.seed, 7);
+    assert.equal(preservedRun.tick, 2);
+
+    writeVariant("unknown-metadata", (document) => {
+      document.metadata.extra = true;
+    });
+    const unknownMetadataError = await toolError(client, "load_replay", { name: "unknown-metadata" });
+    assert.match(unknownMetadataError, /Invalid replay: Replay metadata has unknown field 'extra'\./);
+
+    writeVariant("missing-metadata", (document) => {
+      delete document.metadata;
+    });
+    const missingMetadataError = await toolError(client, "load_replay", { name: "missing-metadata" });
+    assert.match(
+      missingMetadataError,
+      /Invalid replay: Replay schemaVersion 2 requires a 'metadata' object\./,
+    );
+
+    writeVariant("unknown-field", (document) => {
+      document.extra = true;
+    });
+    const unknownFieldError = await toolError(client, "load_replay", { name: "unknown-field" });
+    assert.match(unknownFieldError, /Invalid replay: Replay has unknown field 'extra'\./);
+
+    writeVariant("other-godot-version", (document) => {
+      document.metadata.godotVersion = "4.3.stable";
+    });
+    const otherGodotLoad = await okTool(client, "load_replay", { name: "other-godot-version" });
+    assert.equal(otherGodotLoad.matches, true);
+    assert.equal(otherGodotLoad.schemaVersion, 2);
+    assert.equal(otherGodotLoad.metadata.godotVersion, "4.3.stable");
 
     const invalidNameError = await toolError(client, "save_replay", { name: "../escape" });
     assert.match(invalidNameError, /'name' must match/);
@@ -455,6 +573,103 @@ test("MCP server drives the fixture adapter through the full tool workflow", { t
   } finally {
     await client.close();
   }
+});
+
+test("replay-diff CLI compares saved replays and loads the adapter observation schema", { timeout: 180000 }, async () => {
+  const replaysDir = tempDir("gap-replay-diff-");
+  const godotPath = resolveGodotPath();
+  const client = startMcpClient([
+    "--project",
+    PACKAGE_ROOT,
+    "--godot",
+    godotPath,
+    "--adapter",
+    "res://Fixture/FixtureAdapter.gd",
+    "--replays-dir",
+    replaysDir,
+  ]);
+  try {
+    await client.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "godot-agent-play-diff-test", version: "0.1.0" },
+    });
+    client.notify("notifications/initialized");
+    await okTool(client, "reset", { seed: 24301 });
+    const run = await okTool(client, "run_until", {
+      condition: "time >= 0.25",
+      options: { stopDistance: 0.5 },
+      timeoutMs: 5000,
+    });
+    assert.equal(run.reached, true);
+    const saved = await okTool(client, "save_replay", { name: "diff-base" });
+    assert.equal(saved.ticks, run.ticksRun);
+    assert.equal(client.stderr(), "");
+  } finally {
+    await client.close();
+  }
+
+  const basePath = join(replaysDir, "diff-base.json");
+  const changed = JSON.parse(readFileSync(basePath, "utf8"));
+  changed.inputs[2].moveZ = 0;
+  changed.observations[3].state = "Paused";
+  changed.observations[3].player.x = 0.123;
+  delete changed.observations[3].enemy.health;
+  changed.observations[3].extraField = true;
+  changed.observations[5].kills = 99;
+  const changedPath = join(replaysDir, "diff-changed.json");
+  writeFileSync(changedPath, JSON.stringify(changed));
+
+  const binPath = fileURLToPath(new URL("../bin/godot-agent-play.js", import.meta.url));
+  const runDiff = (args) =>
+    spawnSync(process.execPath, [binPath, "replay-diff", ...args], {
+      cwd: PACKAGE_ROOT,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 60000,
+    });
+
+  const identical = runDiff([basePath, basePath]);
+  assert.equal(identical.status, 0, identical.stderr);
+  assert.match(identical.stdout, /^metadata: identical$/m);
+  assert.match(identical.stdout, /^result: identical$/m);
+
+  const withoutSchema = runDiff([basePath, changedPath]);
+  assert.equal(withoutSchema.status, 1, withoutSchema.stderr);
+  assert.match(withoutSchema.stdout, /^inputs: 1 of \d+ ticks differ$/m);
+  assert.match(withoutSchema.stdout, /\/inputs\/2\/moveZ:/);
+  assert.match(withoutSchema.stdout, /^  ~ \/observations\/3\/state: "Running" -> "Paused"$/m);
+  assert.doesNotMatch(withoutSchema.stdout, /\/observations\/5/);
+
+  const withAdapterSchema = runDiff([
+    basePath,
+    changedPath,
+    "--project",
+    PACKAGE_ROOT,
+    "--adapter",
+    "res://Fixture/FixtureAdapter.gd",
+    "--godot",
+    godotPath,
+  ]);
+  assert.equal(withAdapterSchema.status, 1, withAdapterSchema.stderr);
+  assert.match(withAdapterSchema.stdout, /^result: different$/m);
+  assert.match(
+    withAdapterSchema.stdout,
+    /^  ~ \/observations\/3\/state: "Running" -> "Paused" \(string\)$/m,
+  );
+  assert.match(
+    withAdapterSchema.stdout,
+    /^  ~ \/observations\/3\/player\/x: -?[0-9.]+ -> 0\.123 \(number\)$/m,
+  );
+  assert.match(
+    withAdapterSchema.stdout,
+    /^  - \/observations\/3\/enemy\/health: [0-9]+ \(integer, required\)$/m,
+  );
+  assert.match(
+    withAdapterSchema.stdout,
+    /^  \+ \/observations\/3\/extraField: true \(not in observation schema\)$/m,
+  );
+  assert.doesNotMatch(withAdapterSchema.stdout, /\/observations\/5/);
 });
 
 function parseCodexToml(text) {
@@ -611,7 +826,13 @@ test("generated GDScript adapter runs with the bundled no-addon runtime", { time
     const replayResponse = await bridge.waitFor((message) => message.id === 4);
     assert.equal(replayResponse.ok, true);
     const replay = JSON.parse(replayResponse.replay);
-    assert.equal(replay.schemaVersion, 1);
+    assert.equal(replayResponse.schemaVersion, 2);
+    assert.equal(replay.schemaVersion, 2);
+    assert.equal(replay.metadata.adapter, "my_game");
+    assert.equal(replay.metadata.protocolVersion, PROTOCOL_VERSION);
+    assert.equal(replay.metadata.observationSchemaVersion, 1);
+    assert.match(replay.metadata.manifestHash, /^[0-9a-f]{64}$/);
+    assert.ok(typeof replay.metadata.godotVersion === "string" && replay.metadata.godotVersion.length > 0);
     assert.equal(replay.seed, 1);
     assert.equal(replay.ticks, run.ticksRun);
     assert.equal(replay.inputs.length, replay.ticks);
@@ -621,6 +842,8 @@ test("generated GDScript adapter runs with the bundled no-addon runtime", { time
     const verify = await bridge.waitFor((message) => message.id === 5, 120000);
     assert.equal(verify.ok, true);
     assert.equal(verify.matches, true);
+    assert.equal(verify.schemaVersion, 2);
+    assert.deepEqual(verify.metadata, replay.metadata);
     assert.equal(verify.firstDifference, null);
     assert.equal(verify.observation.tick, replay.ticks);
     assert.equal(bridge.stderr(), "");
@@ -777,6 +1000,34 @@ test("verify-replay CLI checks repeated fixture replays in fast and realtime mod
   assert.equal(realtime.status, 0, `${realtime.stdout}\n${realtime.stderr}`);
   assert.match(realtime.stdout, /ticks=8 repeats=1 mode=realtime/);
   assert.equal(realtime.stderr, "");
+
+  const savedDocument = JSON.parse(readFileSync(replayFile, "utf8"));
+  assert.equal(savedDocument.schemaVersion, 2);
+  assert.equal(savedDocument.metadata.adapter, "fixture");
+  const legacyV1 = { ...savedDocument, schemaVersion: 1 };
+  delete legacyV1.metadata;
+  writeFileSync(join(replaysDir, "legacy-v1.json"), JSON.stringify(legacyV1));
+  const legacy = runCli([
+    "verify-replay",
+    "legacy-v1",
+    ...commonArgs,
+    "--repeat",
+    "2",
+    "--realtime",
+  ]);
+  assert.equal(legacy.status, 0, `${legacy.stdout}\n${legacy.stderr}`);
+  assert.match(legacy.stdout, /ticks=8 repeats=2 mode=realtime/);
+  assert.equal(legacy.stderr, "");
+
+  const incompatible = JSON.parse(readFileSync(replayFile, "utf8"));
+  incompatible.metadata.adapter = "other";
+  writeFileSync(join(replaysDir, "other-adapter.json"), JSON.stringify(incompatible));
+  const incompatibleRun = runCli(["verify-replay", "other-adapter", ...commonArgs]);
+  assert.equal(incompatibleRun.status, 1, `${incompatibleRun.stdout}\n${incompatibleRun.stderr}`);
+  assert.match(
+    incompatibleRun.stderr,
+    /Incompatible replay: Replay adapter 'other' does not match the current adapter 'fixture'\./,
+  );
 
   const tampered = JSON.parse(readFileSync(replayFile, "utf8"));
   tampered.observations[2] = { tampered: true };

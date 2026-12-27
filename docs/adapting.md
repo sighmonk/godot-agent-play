@@ -204,6 +204,9 @@ node mcp-server/bin/godot-agent-play.js verify-replay first-kill --project C:\pa
   exists relative to the current directory).
 - `--repeat N`: replays `N` times (default `1`, maximum `1000`); each attempt resets the harness and
   runs `replay_verify` against the saved trace, so any run-dependent divergence is caught.
+- Both `schemaVersion` 1 and 2 replays are accepted; `schemaVersion` 2 metadata is checked against
+  the active adapter before replaying (see [Manifest](#manifest) and
+  [protocol.md](protocol.md#replay-format)).
 - Default fast mode adds `--fixed-fps 60` to the Godot arguments unless you already passed
   `--fixed-fps` via `--godot-arg`; `--realtime` leaves Godot in real-time 60 Hz physics pacing.
   Both modes must produce the same bytes as the saved replay; `--realtime` is slower but exercises
@@ -233,6 +236,12 @@ before readiness and the MCP server validates it again before building tools:
 
 `agent_play_manifest.gd` performs the validation; `agent_play_json.gd` provides the canonical JSON
 encoder shared by the bridge and fixture.
+
+Replays saved with `schemaVersion` 2 record the manifest `name`, `protocolVersion`,
+`observationSchemaVersion` and the SHA-256 of the canonical `to_json()` manifest as `manifestHash`.
+Any manifest change (schemas, metrics, policies, scenarios, descriptions) changes the hash;
+`replay_verify` then rejects older replays with an actionable error before replaying, so re-record
+replays after changing the manifest. `schemaVersion` 1 replays have no metadata and remain readable.
 
 ### Reference manifest
 
@@ -269,11 +278,12 @@ The default no-addon runtime always uses the same repository revision as the MCP
 no version skew to manage. If you choose addon mode, pick one distribution method so the addon
 version stays pinned:
 
-- **Installer copy:** copy the addon from a checked-out release of this repository with
-  `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or `godot-agent-play
-  install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an existing copy.
-  Commit the resulting `addons/agent_play/` in your game repository or track it through your
-  dependency mechanism.
+- **Installer copy:** copy the addon from a pinned release artifact or checked-out release of this
+  repository with `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or
+  `godot-agent-play install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an
+  existing copy. Commit the resulting `addons/agent_play/` in your game repository or track it
+  through your dependency mechanism. Download and pinned update commands for tagged releases are in
+  [development.md](development.md#releases-and-versioning).
 - **Submodule/subtree:** add this repository as a git submodule or vendor copy at a pinned
   tag/commit and expose `addons/agent_play` in your project; update the pin deliberately and re-run
   the bridge checks.
@@ -281,7 +291,8 @@ version stays pinned:
 Do not mix an addon version with an incompatible MCP server protocol version: update both from the
 same repository revision and confirm the bridge handshake reports the expected `protocolVersion`
 (currently `1`). After updating, run your sandbox/runner checks and `list_scenarios` + one replay
-save/load through the MCP server.
+save/load through the MCP server. `schemaVersion` 2 replays record the adapter manifest hash;
+`schemaVersion` 1 replays remain readable but carry no metadata to check against the adapter.
 
 ## Scaffolding an adapter
 
@@ -415,10 +426,11 @@ warning is present.
 `Fixture/FixtureSandbox.gd` checks the core rules and reference adapter without the MCP server:
 seeded determinism, action normalization, pause/resume, batch vs single stepping parity, 10 repeated
 runs with identical canonical traces, scenario execution, condition evaluation, manifest
-validation, canonical JSON formatting, replay build/verify and the determinism audit. The fixture
-includes two deliberate trap adapters for the audit tests: `Fixture/AuditTrapAdapter.gd`
-(`PROCESS_MODE_ALWAYS` gameplay plus a `_process` mutator) and `Fixture/AuditImpureAdapter.gd`
-(state-mutating `observe`), next to the clean `Fixture/FixtureAdapter.gd` fix:
+validation, canonical JSON formatting, replay build/parse/verify including `schemaVersion` 2
+metadata and `schemaVersion` 1 compatibility, and the determinism audit. The fixture includes two
+deliberate trap adapters for the audit tests: `Fixture/AuditTrapAdapter.gd` (`PROCESS_MODE_ALWAYS`
+gameplay plus a `_process` mutator) and `Fixture/AuditImpureAdapter.gd` (state-mutating `observe`),
+next to the clean `Fixture/FixtureAdapter.gd` fix:
 
 ```powershell
 godot --headless --path . --script res://Fixture/FixtureSandbox.gd

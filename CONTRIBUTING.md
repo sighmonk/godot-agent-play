@@ -1,8 +1,8 @@
 # Contributing to godot-agent-play
 
 Thanks for helping improve `godot-agent-play`! Bug reports, documentation fixes, tests and focused
-features are all welcome. AI coding agents should also read [AGENTS.md](AGENTS.md); it is the source
-of truth for the stack, invariants and verification commands.
+features are all welcome. AI coding agents should start with [AGENTS.md](AGENTS.md) and the detailed
+stack, invariants and verification reference in [docs/development.md](docs/development.md).
 
 ## Code of conduct
 
@@ -52,10 +52,10 @@ node --test mcp-server/test/integration.test.mjs
   of substituting them.
 
 CI (`.github/workflows/ci.yml`) runs all of the above in the required `Build & Test` job (Godot
-4.8.0 standard, Node 22) and repeats them in the `Compatibility` matrix: Godot 4.8.0 standard with
-Node 24, Godot 4.8.0 .NET with Node 22, and Godot 4.3.0 standard with Node 22 and 24. Godot 4.2 and
-older, and Godot 3.x, are unsupported; see the compatibility table in
-[README.md](README.md#compatibility).
+4.8.0 standard, Node 22), including the release artifact smoke check, and repeats them in the
+`Compatibility` matrix: Godot 4.8.0 standard with Node 24, Godot 4.8.0 .NET with Node 22, and Godot
+4.3.0 standard with Node 22 and 24. Godot 4.2 and older, and Godot 3.x, are unsupported; see the
+compatibility table in [docs/adapting.md](docs/adapting.md#supported-godot-versions).
 
 ## Project layout
 
@@ -63,7 +63,7 @@ older, and Godot 3.x, are unsupported; see the compatibility table in
 | --- | --- |
 | `addons/agent_play/` | GDScript runtime: protocol/JSON/condition/manifest/replay helpers, `agent_play_harness.gd`, `agent_play_bridge.gd`, `agent_play_runner.gd` and the `*_main.gd` launchers |
 | `Fixture/` | Reference adapter (`FixtureAdapter.gd`) and headless self-check (`FixtureSandbox.gd`) |
-| `mcp-server/` | Node 22+ ESM MCP stdio server, CLI and tests |
+| `mcp-server/` | Node 22+ ESM MCP stdio server, CLI, release helper and tests |
 | `docs/` | [Adapting your game](docs/adapting.md), [MCP clients](docs/clients.md), [protocol](docs/protocol.md), [security](docs/security.md), [demo media](docs/media/README.md) |
 
 ## Workflow: issue -> branch -> PR -> merge to main
@@ -101,9 +101,11 @@ allowed and the head branch is deleted on merge.
 - **Two launch paths.** Runtime modules must keep working both from the package path (no-addon
   runtime) and from `res://addons/agent_play/` (addon mode): load sibling scripts from
   `get_script().resource_path.get_base_dir()` instead of `res://` preloads.
-- **Versioning.** `protocolVersion` and replay `schemaVersion` are `1`; the observation schema
-  version is owned by the adapter. Bump them only for breaking changes and update the runtime, MCP
-  server, tests and `docs/protocol.md` together.
+- **Versioning.** Package releases follow SemVer (`package.json` and `SERVER_VERSION` in
+  `mcp-server/src/protocol.js` stay in sync; see [docs/protocol.md](docs/protocol.md#versioning)).
+  `protocolVersion` is `1`; replay `schemaVersion` is `2` (`schemaVersion: 1` replays remain readable)
+  and the observation schema version is owned by the adapter. Bump compatibility versions only for
+  breaking changes and update the runtime, MCP server, tests and `docs/protocol.md` together.
 - **Godot-owned files.** Do not edit `*.tscn`, `*.tres`, `project.godot`, `*.import`, `*.cfg` or
   `.godot/` by hand, by patch or by script. Scene and resource changes belong in the Godot editor;
   if you cannot open the editor, describe the exact editor steps in the PR.
@@ -131,5 +133,11 @@ you use; maintainers may adjust labels during triage.
 
 ## Releases
 
-Tags and releases are cut by the maintainer only when explicitly requested. `package.json` version
-and protocol/schema versions are bumped together with the matching documentation updates.
+Tags and releases are cut by the maintainer through the
+[Release workflow](.github/workflows/release.yml) (manual `workflow_dispatch` on `main` or a pushed
+`vX.Y.Z` tag) only when explicitly requested. Follow the version bump checklist in
+[docs/development.md](docs/development.md#releases-and-versioning): package SemVer lives in
+`package.json` and `mcp-server/src/protocol.js` (`SERVER_VERSION`), and `CHANGELOG.md` holds the
+release notes. Bump `protocolVersion`/replay `schemaVersion` only for breaking compatibility changes,
+together with the matching documentation and tests. The runtime is GDScript, so no C# files need
+bumping.

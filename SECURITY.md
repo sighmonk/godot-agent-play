@@ -14,7 +14,7 @@ in [docs/security.md](docs/security.md).
 | Older releases | No |
 
 Protocol compatibility is tracked separately: `protocolVersion` is `1`, the replay `schemaVersion` is
-`1`, and the observation schema version is owned by each adapter (see
+`2` (`1` is still accepted), and the observation schema version is owned by each adapter (see
 [docs/protocol.md](docs/protocol.md#versioning)). Security fixes are made on `main` and backported
 only when a release line exists.
 
