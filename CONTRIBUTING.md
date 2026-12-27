@@ -19,9 +19,9 @@ them privately.
 
 | Component | Version |
 | --- | --- |
-| Godot | 4.8 .NET (on Windows use the console executable) |
-| .NET SDK | 10 |
-| Node.js | 22 or newer |
+| Godot | 4.8.x .NET (primary) or 4.7.x .NET (compatibility); on Windows use the console executable |
+| .NET SDK | 10 for Godot 4.8; 8 or newer for Godot 4.7 compatibility |
+| Node.js | 22 or newer (22 and 24 are tested) |
 
 Godot is not always on `PATH`. The MCP server resolves it from `GODOT_BIN`, `GODOT_PATH`, `GODOT`,
 then `C:\Godot\4.8.0mono\Godot_v4.8-stable_mono_win64_console.exe` on Windows, then `godot`. Set
@@ -64,7 +64,18 @@ godot --headless --path . res://Fixture/FixtureRunner.tscn -- --scenario=first-k
 - If Godot is unavailable, say which checks you could not run and why in the pull request instead of
   substituting them.
 
-CI (`.github/workflows/ci.yml`) runs all of the above in the required `Build & Test` job.
+CI (`.github/workflows/ci.yml`) runs all of the above in the required `Build & Test` job
+(Godot 4.8.0, .NET 10, Node 22) and repeats the build, tests, fixture checks and MCP integration
+test in the `Compatibility` matrix: Godot 4.7.2 with .NET 8 and `net8.0` on Node 22 and 24, and
+Godot 4.8.0 on Node 24.
+
+To reproduce a Godot 4.7 job locally, temporarily change `Godot.NET.Sdk/4.8.0` to
+`Godot.NET.Sdk/4.7.2` in `Godot.AgentPlay.csproj` and `net10.0` to `net8.0` in both csproj files
+(do not commit those edits), install the .NET 8 SDK and use a Godot 4.7.2 .NET executable for the
+Godot checks. The CI compatibility job applies the same change to its checkout. Godot 4.6 and
+older, GDScript-only projects and Godot 3.x are unsupported; see the compatibility table in
+[README.md](README.md#compatibility) and the GDScript tracking issue
+[#27](https://github.com/sighmonk/godot-agent-play/issues/27).
 
 ## Project layout
 
@@ -117,8 +128,8 @@ allowed and the head branch is deleted on merge.
   if you cannot open the editor, describe the exact editor steps in the PR.
 - **Dependencies.** `mcp-server` stays dependency-free (Node built-ins and `node:test` only). Ask in
   an issue before adding npm packages or NuGet packages.
-- **Toolchain pins.** Keep `Godot.NET.Sdk/4.8.0`, `net10.0` and Node 22+ unless the issue explicitly
-  asks to change them.
+- **Toolchain pins.** Keep `Godot.NET.Sdk` `4.8.0` and `net10.0` for the primary build, the Godot
+  4.7.2/`net8.0` compatibility matrix and Node 22+ unless the issue explicitly asks to change them.
 - **C# style.** Follow `.editorconfig`: file-scoped namespaces, nullable enabled, `_camelCase`
   private fields, `I` prefix for interfaces. `Node`-derived classes must be `partial`.
 - **Scope.** Make the smallest change that solves the issue. Do not reformat, rename or fix

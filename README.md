@@ -28,13 +28,45 @@ Live windowed checks (screenshots, mouse/keyboard UI input) are intentionally ou
 runtime MCP such as `godot-mcp-runtime` for visual checks and this tool for deterministic simulation
 play and regression.
 
+## Demo
+
+![godot-agent-play fixture MCP flow](docs/media/agent-play-fixture-flow.gif)
+
+The reference fixture driven over stdio MCP by `node mcp-server/examples/demo-flow.mjs`: list
+scenarios, reset, observe, run `first-kill`, save the replay and verify it byte-for-byte.
+
+![ai-director-demo chase-15s scenario captured with AgentPlayRunner](docs/media/ai-director-demo-chase.gif)
+
+The `chase-15s` scenario (seed `111111`, `chase_shoot` policy) in the open-source
+[`ai-director-demo`](https://github.com/sighmonk/ai-director-demo) consumer: 15 simulated seconds
+driven by the adapter, 4 kills and 20 damage taken. The clip is rendered with Godot Movie Maker at
+`--fixed-fps 60`; the gameplay runs headless through the same runner scene and MCP bridge.
+
+More media (MP4, before/after stills, MCP tool schemas) and exact capture/reproduction commands are
+in [docs/media/README.md](docs/media/README.md).
+
 ## Requirements
 
 | Component | Version |
 | --- | --- |
-| Godot | 4.8 .NET (use the console executable on Windows for headless output) |
-| .NET SDK | 10 |
-| Node.js | 22 or newer |
+| Godot | 4.8.x .NET (primary) or 4.7.x .NET (compatibility); use the console executable on Windows for headless output |
+| .NET SDK | 10 for Godot 4.8 projects; 8 or newer for Godot 4.7 projects |
+| Node.js | 22 or newer (22 and 24 are tested) |
+
+## Compatibility
+
+| Godot | Status | .NET target | Notes |
+| --- | --- | --- | --- |
+| 4.8.x .NET | Supported (primary) | `net10.0` | Matches `Godot.NET.Sdk` `4.8.0`; `Build & Test` runs 4.8.0 with .NET 10 and Node 22, the compatibility matrix also runs Node 24. |
+| 4.7.x .NET | Supported | `net8.0` | The compatibility matrix runs 4.7.2 with .NET 8 and Node 22 and 24. |
+| 4.6.x and older 4.x .NET | Not supported | — | Untested; use Godot 4.7 or 4.8. |
+| 4.x standard (GDScript-only) | Not supported | — | The addon is C# and cannot load in builds without .NET; tracked in [#27](https://github.com/sighmonk/godot-agent-play/issues/27). |
+| 3.x (legacy Mono) | Not supported | — | Different engine module and API. |
+
+The addon source is compiled inside your game project, so use the `Godot.NET.Sdk` version that
+matches your engine: `4.7.x` with a Godot 4.7 project and `net8.0` (or newer), `4.8.0` with a
+Godot 4.8 project and `net10.0`. This repository pins `Godot.NET.Sdk` `4.8.0` and `net10.0` in its
+csproj files; the CI compatibility jobs retarget a checkout to `4.7.2` and `net8.0` before building.
 
 ## Repository layout
 
@@ -43,9 +75,9 @@ play and regression.
 | `addons/agent_play/Core/` | Pure C# protocol constants, manifest, observation, condition parser and replay format |
 | `addons/agent_play/Godot/` | `AgentPlayHarness`, `AgentPlayBridge`, `AgentPlayRunner` |
 | `Fixture/` | Reference adapter, bridge/runner/sandbox scenes and `FixtureSandbox.cs` |
-| `mcp-server/` | Dependency-free Node MCP stdio server, CLI and tests |
+| `mcp-server/` | Dependency-free Node MCP stdio server, CLI, `examples/demo-flow.mjs` and tests |
 | `Tests/AgentPlay.Tests/` | xUnit tests for core rules (manifest, conditions, replay format) |
-| `docs/` | [Adapting your game](docs/adapting.md), [MCP clients](docs/clients.md), [protocol](docs/protocol.md), [security](docs/security.md) |
+| `docs/` | [Adapting your game](docs/adapting.md), [MCP clients](docs/clients.md), [protocol](docs/protocol.md), [security](docs/security.md), [demo media](docs/media/README.md) |
 | [AGENTS.md](AGENTS.md) | Instructions for AI agents and contributors: stack, verification commands, invariants, Git workflow |
 
 ## Quick start
@@ -79,7 +111,10 @@ configuration:
 ```
 
 `--godot <path>` overrides the Godot executable; otherwise `GODOT_BIN`, `GODOT_PATH`, `GODOT`, the
-common Windows console path and `godot` on `PATH` are tried in order.
+common Windows console path and `godot` on `PATH` are tried in order. `--godot-arg <arg>` (repeatable,
+also `--godot-arg=<arg>`) inserts extra engine arguments before the bridge scene, for example
+`--godot-arg=--fixed-fps --godot-arg=60` when the game also ticks timers or gameplay logic in
+`_Process` and needs a fixed process step for deterministic replays.
 
 The MCP server is not published to npm yet; run it from a checkout or a release artifact once one is
 published. Copy-paste configs for VS Code Copilot, Claude Code, Claude Desktop, Codex CLI, Cursor,
@@ -148,7 +183,9 @@ node --test mcp-server/test/integration.test.mjs
 ```
 
 CI runs the build, format check, xUnit tests, the headless fixture sandbox, both fixture scenarios
-and the Node unit and MCP integration tests.
+and the Node unit and MCP integration tests in the required `Build & Test` job, plus a
+`Compatibility` matrix covering Godot 4.7.2 with .NET 8 (`net8.0`) and Node 22/24, and Godot 4.8.0
+with Node 24.
 
 Changes follow the issue -> branch -> PR -> squash merge to main workflow described in
 [AGENTS.md](AGENTS.md); `main` requires a green CI run before merging.

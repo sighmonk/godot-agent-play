@@ -4,13 +4,25 @@ This document covers the bridge stdio line protocol, the condition language, the
 limits and versioning. The MCP server wraps the bridge commands in the seven MCP tools described in
 the README.
 
+## Compatibility
+
+The line protocol, condition language and replay format are independent of the Godot runtime
+version as long as the bridge implements this contract. Supported engines are Godot 4.8.x .NET
+(`net10.0`) and Godot 4.7.x .NET (`net8.0`); see [README.md](../README.md#compatibility) for the
+full matrix, .NET targets and limitations. Godot 4.x standard builds (GDScript-only), Godot builds
+without .NET and Godot 3.x are not supported; GDScript support is tracked in
+[#27](https://github.com/sighmonk/godot-agent-play/issues/27).
+
 ## Bridge line protocol
 
 The MCP server spawns:
 
 ```text
-<godot> --headless --path <project-dir> <bridge-scene>
+<godot> --headless --path <project-dir> [extra Godot args] <bridge-scene>
 ```
+
+Extra Godot arguments come from repeatable `--godot-arg <arg>` server options and are inserted
+verbatim before the bridge scene.
 
 The bridge scene's `AgentPlayBridge` reads one JSON command per stdin line and writes one response
 per stdout line prefixed with `@agent-play ` (a single space after the prefix). Other stdout lines

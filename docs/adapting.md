@@ -4,6 +4,24 @@
 know nothing about your game. Your adapter owns the rules and decides how to start a seeded run,
 normalize actions, apply one action per physics tick, capture an observation and create policies.
 
+## Supported Godot versions
+
+The addon is C# and requires a Godot 4 .NET editor/export build. Standard Godot builds without
+.NET cannot load C# scripts.
+
+| Godot | Status | .NET target | Notes |
+| --- | --- | --- | --- |
+| 4.8.x .NET | Supported (primary) | `net10.0` | `Godot.NET.Sdk` `4.8.0`; CI runs 4.8.0. |
+| 4.7.x .NET | Supported | `net8.0` | `Godot.NET.Sdk` `4.7.x`; CI runs 4.7.2 with .NET 8. |
+| 4.6.x and older 4.x .NET | Not supported | — | Untested; use Godot 4.7 or 4.8. |
+| 4.x standard (GDScript-only) | Not supported | — | Tracked in [#27](https://github.com/sighmonk/godot-agent-play/issues/27). |
+| 3.x (legacy Mono) | Not supported | — | Different engine module and API. |
+
+The addon source compiles inside your game project, so use the `Godot.NET.Sdk` version matching
+your engine (`4.7.x` for Godot 4.7 with `net8.0` or newer, `4.8.0` for Godot 4.8 with `net10.0`).
+This repository pins `Godot.NET.Sdk` `4.8.0` and `net10.0` in its csproj files; its CI compatibility
+matrix retargets a checkout to `4.7.2` and `net8.0` before building and running the fixture.
+
 ## The adapter boundary
 
 `IAgentPlayAdapter` lives in `addons/agent_play/Core/AgentPlayAdapter.cs`:
@@ -73,6 +91,12 @@ Everything else is host code.
   them at `SceneTree.PhysicsFrame` (or equivalent deterministic point) with stable tie-breakers
   (combat order, sequence number, scene path) so replay results do not depend on physics overlap
   order.
+- If gameplay also advances in `_Process` or `SceneTreeTimer`s (session clocks, spawn timers, AI
+  state, pickups), launch the bridge with a fixed process step by passing
+  `--godot-arg=--fixed-fps --godot-arg=60` to the server (or `--fixed-fps 60` before the scene path
+  for a headless runner). Without it process deltas follow wall-clock frame pacing and replay
+  verification can diverge even when physics ticks are fixed; prefer moving gameplay timing into
+  `_PhysicsProcess` or an injected tick clock where practical.
 
 ## Manifest
 

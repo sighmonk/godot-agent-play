@@ -24,6 +24,8 @@ export function usage() {
     "  --godot <path>         Godot 4 .NET executable (default: GODOT_BIN/GODOT_PATH/GODOT then godot)",
     "  --bridge-scene <path>  res:// path of the authored bridge scene (or AGENT_PLAY_BRIDGE_SCENE)",
     "  --replays-dir <dir>    Replay directory (or AGENT_PLAY_REPLAYS_DIR; default <project>/.agent-play/replays)",
+    "  --godot-arg <arg>      Extra Godot argument placed before the bridge scene (repeatable;",
+    "                         also --godot-arg=<arg>, e.g. --godot-arg=--fixed-fps --godot-arg=60)",
     "  --verbose              Log bridge traffic to stderr",
     "",
     "Config options (prints a copy-paste MCP client config to stdout and the target file to stderr):",
@@ -32,6 +34,7 @@ export function usage() {
     "  --bridge-scene <path>  res:// path of the authored bridge scene (or AGENT_PLAY_BRIDGE_SCENE)",
     "  --godot <path>         Add --godot <path> to the generated config",
     "  --replays-dir <dir>    Add --replays-dir <dir> to the generated config",
+    "  --godot-arg <arg>      Add an extra Godot argument to the generated config (repeatable)",
     "  --node <path>          Node executable for the generated config (default: current node)",
     "",
     "The bridge scene must have a root node using res://addons/agent_play/Godot/AgentPlayBridge.cs",
@@ -85,6 +88,7 @@ function parseConfigArgs(argv, options) {
   let godotPath = "";
   let replaysDir = "";
   let nodePath = options.nodePath || process.execPath;
+  const godotArgs = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--help" || arg === "-h") {
@@ -107,6 +111,8 @@ function parseConfigArgs(argv, options) {
       godotPath = nextValue();
     } else if (arg === "--replays-dir") {
       replaysDir = resolve(cwd, nextValue());
+    } else if (arg === "--godot-arg" || arg.startsWith("--godot-arg=")) {
+      godotArgs.push(readGodotArg(arg, argv, () => ++i));
     } else if (arg === "--node") {
       nodePath = nextValue();
     } else if (arg.startsWith("-")) {
@@ -138,8 +144,19 @@ function parseConfigArgs(argv, options) {
     bridgeScene,
     godotPath,
     replaysDir,
+    godotArgs,
     nodePath,
   };
+}
+
+function readGodotArg(arg, argv, advance) {
+  // A literal engine flag such as --fixed-fps starts with --, so this option accepts values that
+  // the other options reject as missing.
+  const value = arg.startsWith("--godot-arg=") ? arg.slice("--godot-arg=".length) : argv[advance()];
+  if (value === undefined || value.length === 0) {
+    throw new CliError("Option --godot-arg requires a value.");
+  }
+  return value;
 }
 
 function parseInstallArgs(argv, { cwd }) {
@@ -172,6 +189,7 @@ function parseServeArgs(argv, options) {
     godotPath: "",
     bridgeScene: (env.AGENT_PLAY_BRIDGE_SCENE ?? "").trim(),
     replaysDir: "",
+    godotArgs: [],
     verbose: false,
   };
   let explicitReplaysDir = "";
@@ -192,6 +210,8 @@ function parseServeArgs(argv, options) {
     };
     if (arg === "--project") {
       result.projectDir = resolve(cwd, nextValue());
+    } else if (arg === "--godot-arg" || arg.startsWith("--godot-arg=")) {
+      result.godotArgs.push(readGodotArg(arg, argv, () => ++i));
     } else if (arg === "--godot") {
       result.godotPath = nextValue();
     } else if (arg === "--bridge-scene") {

@@ -1,0 +1,78 @@
+# Demo media
+
+Short visual examples of `godot-agent-play`. Everything here is generated from real runs; no UI or
+gameplay is mocked. The fixture demo runs headless over stdio MCP, while the `ai-director-demo`
+capture is rendered by Godot in Movie Maker mode from the same headless runner scene used by the
+MCP bridge.
+
+| Asset | What it shows |
+| --- | --- |
+| [`agent-play-fixture-flow.gif`](agent-play-fixture-flow.gif) / [`agent-play-fixture-flow.png`](agent-play-fixture-flow.png) | Terminal flow of `node mcp-server/examples/demo-flow.mjs`: connect, `tools/list`, `list_scenarios`, `reset`, `observe`, `run_until first-kill`, `save_replay` and `load_replay` with `matches=true`. |
+| [`mcp-tools.png`](mcp-tools.png) | The seven MCP tools and their manifest-generated descriptions from a live `tools/list` response. |
+| [`ai-director-demo-chase.gif`](ai-director-demo-chase.gif) | 8-second gameplay clip from the `chase-15s` scenario in the open-source [`ai-director-demo`](https://github.com/sighmonk/ai-director-demo) consumer. |
+| [`ai-director-demo-chase.mp4`](ai-director-demo-chase.mp4) | Full-quality 940x648, 60 fps version of the same clip. |
+| [`ai-director-demo-chase-before.png`](ai-director-demo-chase-before.png) | Frame at 8.2 simulated seconds: 0 kills, 0 damage, full health. |
+| [`ai-director-demo-chase-after.png`](ai-director-demo-chase-after.png) | Frame at 15 simulated seconds: 4 kills, 20 damage, health 80%, director ratio `0.91 [FLOW]`. |
+
+## Fixture MCP flow (headless)
+
+The terminal GIF is a frame-by-frame render of the captured stdout from
+[`mcp-server/examples/demo-flow.mjs`](../../mcp-server/examples/demo-flow.mjs), styled as a terminal
+with Pillow. The command and output are deterministic; the terminal chrome and colors are
+presentation only. The PNG is a still of the final frame.
+
+```powershell
+dotnet build Godot.AgentPlay.sln --nologo
+godot --headless --path . --import
+node mcp-server/examples/demo-flow.mjs
+```
+
+Pass `--godot <path>` to pick a specific Godot executable (otherwise the CLI resolves `GODOT_BIN`,
+`GODOT_PATH`, `GODOT` or `godot`) and `--replays-dir <dir>` to write the replay outside the ignored
+default `.agent-play/replays` directory. The last line of the run is
+`PASS: replay verified byte-for-byte`; the script exits with code 0 only when `load_replay` reports
+`matches=true` and `firstDifference=null`.
+
+`mcp-tools.png` is rendered from the `tools/list` result of the same server and fixture bridge
+(`reset`, `observe`, `step`, `run_until`, `list_scenarios`, `save_replay`, `load_replay`). Run the
+demo command above and inspect `tools/list` from any MCP client to see the same schemas.
+
+## ai-director-demo gameplay (Movie Maker capture)
+
+[`ai-director-demo`](https://github.com/sighmonk/ai-director-demo) drives its existing game with the
+vendor `addons/agent_play` copy and the `Src/AgentPlay/AgentPlayRunner.tscn` scene. The capture runs
+the `chase-15s` scenario (seed `111111`, policy `chase_shoot`); the runner reports
+`DONE seed=111111 ticks=901 policy=chase_shoot reached=true`, with 4 kills, 20 damage taken and
+health 80 at the end.
+
+```powershell
+# from an ai-director-demo checkout
+godot --path . --fixed-fps 60 --write-movie <temp>\ai-director-demo-chase.avi `
+  res://Src/AgentPlay/AgentPlayRunner.tscn -- --scenario=chase-15s
+```
+
+`--fixed-fps 60` keeps simulation steps deterministic while Movie Maker writes frames at 60 fps
+(the writer emits each game tick twice, so frames are deduplicated in pairs). The raw 1802-frame
+movie is trimmed to frames 840-1800 (7-15 simulated seconds), cropped from 1152x648 to 940x648 to
+remove the right-hand debug panel, and converted to MP4/GIF:
+
+```powershell
+ffmpeg -y -i ai-director-demo-chase.avi `
+  -vf "select='not(mod(n,2))*between(n,840,1800)',setpts=N/(60*TB),crop=940:648:0:0" `
+  -an -r 60 -c:v libx264 -pix_fmt yuv420p -crf 18 -preset fast dedup.mp4
+
+ffmpeg -y -i dedup.mp4 -c:v libx264 -pix_fmt yuv420p -crf 25 -preset slow `
+  -movflags +faststart ai-director-demo-chase.mp4
+
+ffmpeg -y -i dedup.mp4 -vf "fps=10,scale=560:-2:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=48:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" `
+  -loop 0 ai-director-demo-chase.gif
+
+ffmpeg -y -i ai-director-demo-chase.avi -vf "select='eq(n,984)',crop=940:648:0:0" `
+  -frames:v 1 -fps_mode passthrough ai-director-demo-chase-before.png
+ffmpeg -y -i ai-director-demo-chase.avi -vf "select='eq(n,1798)',crop=940:648:0:0" `
+  -frames:v 1 -fps_mode passthrough ai-director-demo-chase-after.png
+```
+
+The GIF is 560x386, 10 fps, 8.0 s and 1.8 MB; the MP4 is 940x648, 60 fps, 8.0 s. The simulation
+itself runs headless through the same runner scene and MCP bridge; Movie Maker is used only to
+render frames for the clip.
