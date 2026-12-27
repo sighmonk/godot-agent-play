@@ -18,8 +18,9 @@ reference fixture (`Fixture/`).
   `.godot/` by hand; use the Godot editor.
 - **Versioning:** package releases follow SemVer (`package.json` and `SERVER_VERSION` in
   `mcp-server/src/protocol.js` stay in sync, `CHANGELOG.md` holds release notes); keep
-  `protocolVersion` and replay `schemaVersion` compatible; update the runtime, MCP server, tests and
-  [docs/protocol.md](docs/protocol.md) together. Release steps and the version bump checklist are in
+  `protocolVersion` (`1`) and replay `schemaVersion` (`2`; `1` remains readable) compatible; update
+  the runtime, MCP server, `replay-diff`, tests and [docs/protocol.md](docs/protocol.md) together.
+  Release steps and the version bump checklist are in
   [docs/development.md](docs/development.md#releases-and-versioning).
 - **Dependencies:** `mcp-server` stays dependency-free (Node built-ins and `node:test` only); ask
   before adding dependencies.
@@ -37,7 +38,7 @@ reference fixture (`Fixture/`).
 | Stack, layout, requirements, verification, invariants, GDScript style, tests | [docs/development.md](docs/development.md) |
 | Contribution workflow, what we expect in a change, labels, releases | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Adapter contract, launch modes, determinism, manifest, conditions | [docs/adapting.md](docs/adapting.md) |
-| Bridge protocol, MCP tools, replay format, limits, versioning | [docs/protocol.md](docs/protocol.md) |
+| Bridge protocol, MCP tools, replay format and `replay-diff`, limits, versioning | [docs/protocol.md](docs/protocol.md) |
 | MCP client configurations | [docs/clients.md](docs/clients.md) |
 | Security and threat model | [docs/security.md](docs/security.md), [SECURITY.md](SECURITY.md) |
 | Demo media | [docs/media/README.md](docs/media/README.md) |

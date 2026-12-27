@@ -50,6 +50,8 @@ const REQUIRED_ARCHIVE_FILES = [
   "mcp-server/src/cli.js",
   "mcp-server/src/clients.js",
   "mcp-server/src/protocol.js",
+  "mcp-server/src/replay-diff.js",
+  "mcp-server/src/replay.js",
   "mcp-server/src/scaffold.js",
   "mcp-server/src/server.js",
   "Fixture/FixtureAdapter.gd",

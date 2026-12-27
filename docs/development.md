@@ -86,11 +86,11 @@ working Godot 4.3+ executable.
   sibling modules from `get_script().resource_path.get_base_dir()` so the same files run from the
   package path (no-addon runtime) and from `res://addons/agent_play/` (addon mode).
 - **Versioning.** Package releases follow SemVer (`package.json` and `SERVER_VERSION` in
-  `mcp-server/src/protocol.js` stay in sync); `protocolVersion` and replay `schemaVersion` are `1`
-  and the observation schema version is owned by the adapter. Bump compatibility versions only for
-  breaking changes and update the addon/runtime, MCP server, tests and [protocol.md](protocol.md)
-  together; see [Versioning](protocol.md#versioning) and
-  [Releases and versioning](#releases-and-versioning).
+  `mcp-server/src/protocol.js` stay in sync); `protocolVersion` is `1`, replay `schemaVersion` is `2`
+  (`schemaVersion: 1` replays remain readable) and the observation schema version is owned by the
+  adapter. Bump compatibility versions only for breaking changes and update the addon/runtime, MCP
+  server, tests and [protocol.md](protocol.md) together; see [Versioning](protocol.md#versioning)
+  and [Releases and versioning](#releases-and-versioning).
 - **Godot-owned files.** Never edit `*.tscn`, `*.tres`, `project.godot`, `*.import`, `*.cfg` or
   `.godot/` by hand, by patch or by script. Scene and resource changes belong in the Godot editor
   (use an editor MCP tool when one is connected); otherwise stop and give exact editor steps.
@@ -115,14 +115,17 @@ working Godot 4.3+ executable.
 ## Tests
 
 - `Fixture/FixtureSandbox.gd` covers the core rules (canonical JSON, manifest validation, condition
-  parsing/evaluation, replay build/parse) and the reference adapter/harness (seeding,
-  normalization, pause/resume, batch parity, repeated determinism, scenarios, replay verification).
+  parsing/evaluation, replay v2 metadata build/parse and v1 compatibility) and the reference
+  adapter/harness (seeding, normalization, pause/resume, batch parity, repeated determinism,
+  scenarios, replay verification).
 - `mcp-server/test/unit.test.mjs` covers CLI parsing, launch-mode validation, the addon installer,
-  GDScript adapter scaffold generation, client config generation, tool schema generation, strict
-  argument validation, release version checks, zip packaging and the release artifact smoke test.
+  GDScript adapter scaffold generation, client config generation, tool schema generation, replay
+  envelope parsing, `replay-diff` output, strict argument validation, release version checks, zip
+  packaging and the release artifact smoke test.
 - `mcp-server/test/integration.test.mjs` covers the full MCP server <-> Godot bridge flow using the
-  fixture adapter in the default no-addon mode, an installed addon runtime, generated client configs
-  and the generated GDScript adapter scaffold with the bundled runtime.
+  fixture adapter in the default no-addon mode, replay metadata compatibility (v1 and v2) and
+  `replay-diff`, an installed addon runtime, generated client configs and the generated GDScript
+  adapter scaffold with the bundled runtime.
 - Add focused tests for behaviour the change introduces or fixes (including edge cases) in the
   existing test files (`Fixture/FixtureSandbox.gd`, `mcp-server/test/*.test.mjs`). Do not delete,
   skip or loosen a failing test to get green.
@@ -130,9 +133,9 @@ working Godot 4.3+ executable.
 ## Releases and versioning
 
 Package releases follow SemVer and are published as GitHub Releases with pinned source archives.
-Package versions are independent from `protocolVersion`, replay `schemaVersion` and the adapter-owned
-`observationSchemaVersion`; the full policy (including pre-1.0 rules) is in
-[protocol.md](protocol.md#versioning).
+Package versions are independent from `protocolVersion` (`1`), replay `schemaVersion` (currently `2`,
+accepting `1`) and the adapter-owned `observationSchemaVersion`; the full policy (including pre-1.0
+rules) is in [protocol.md](protocol.md#versioning).
 
 ### Version bump checklist
 
@@ -143,11 +146,16 @@ to bump, and C# files must not be added or edited for a release.
 - [ ] `mcp-server/src/protocol.js` — keep `SERVER_VERSION` equal to `package.json` `version`.
 - [ ] `CHANGELOG.md` — move the `Unreleased` entries under `## [X.Y.Z] - YYYY-MM-DD`; the GitHub
       Release notes are generated from that section.
-- [ ] `docs/protocol.md` — update the versioning policy, limits table and protocol details when a
-      compatibility version or the contract changes.
-- [ ] If the change is breaking: bump `PROTOCOL_VERSION` in `mcp-server/src/protocol.js`, the matching
-      constants in `addons/agent_play/agent_play_protocol.gd` and
-      `addons/agent_play/agent_play_replay_format.gd` where applicable, and update the runtime, MCP
+- [ ] `docs/protocol.md` — update the versioning policy, limits table and protocol details (including
+      replay metadata and `replay-diff` output when the replay schema changes) when a compatibility
+      version or the contract changes.
+- [ ] If the change is breaking or changes the replay envelope: bump `PROTOCOL_VERSION` in
+      `mcp-server/src/protocol.js` and `CURRENT_VERSION` in
+      `addons/agent_play/agent_play_protocol.gd` for protocol changes; bump
+      `REPLAY_SCHEMA_VERSION`/`OLDEST_REPLAY_SCHEMA_VERSION` in `mcp-server/src/protocol.js` and
+      `CURRENT_SCHEMA_VERSION`/`OLDEST_SCHEMA_VERSION` in
+      `addons/agent_play/agent_play_replay_format.gd` with the matching parser in
+      `mcp-server/src/replay.js` for replay schema changes. Update `replay-diff`, the runtime, MCP
       server, tests and docs together. `observationSchemaVersion` stays adapter-owned.
 - [ ] `README.md`, `docs/clients.md` and this file — only when commands, install paths or supported
       versions change.

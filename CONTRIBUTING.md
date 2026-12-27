@@ -103,9 +103,9 @@ allowed and the head branch is deleted on merge.
   `get_script().resource_path.get_base_dir()` instead of `res://` preloads.
 - **Versioning.** Package releases follow SemVer (`package.json` and `SERVER_VERSION` in
   `mcp-server/src/protocol.js` stay in sync; see [docs/protocol.md](docs/protocol.md#versioning)).
-  `protocolVersion` and replay `schemaVersion` are `1`; the observation schema version is owned by
-  the adapter. Bump compatibility versions only for breaking changes and update the runtime, MCP
-  server, tests and `docs/protocol.md` together.
+  `protocolVersion` is `1`; replay `schemaVersion` is `2` (`schemaVersion: 1` replays remain readable)
+  and the observation schema version is owned by the adapter. Bump compatibility versions only for
+  breaking changes and update the runtime, MCP server, tests and `docs/protocol.md` together.
 - **Godot-owned files.** Do not edit `*.tscn`, `*.tres`, `project.godot`, `*.import`, `*.cfg` or
   `.godot/` by hand, by patch or by script. Scene and resource changes belong in the Godot editor;
   if you cannot open the editor, describe the exact editor steps in the PR.

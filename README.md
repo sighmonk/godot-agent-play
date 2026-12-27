@@ -48,8 +48,13 @@ replay format and local MCP server are generic and work the same for every game.
 - **Local MCP server** — dependency-free Node 22+ stdio server exposing `reset`, `observe`, `step`,
   `run_until`, `list_scenarios`, `save_replay` and `load_replay`, with tool schemas generated from
   your manifest.
-- **Deterministic replays** — seed, normalized per-tick actions and the canonical observation trace,
-  compared byte-for-byte on `load_replay`.
+- **Deterministic replays** — self-describing `schemaVersion` 2 replays record adapter, protocol,
+  observation-schema and manifest-hash metadata alongside the seed, normalized per-tick actions and
+  canonical observation trace; `load_replay` checks the metadata and compares byte-for-byte, and
+  `schemaVersion` 1 replays are still accepted.
+- **Replay diff CLI** — `godot-agent-play replay-diff <a.json> <b.json>` reports metadata, seed,
+  input and JSON-pointer field differences, optionally annotated with the adapter's observation
+  schema.
 - **Two launch modes, one code base** — default no-addon runtime launched with `--script`, or an
   optional `addons/agent_play/` copy (or an editor-authored bridge scene).
 
@@ -92,6 +97,10 @@ To pin the runtime inside the project, run `install-addon` and pass
 `--runtime res://addons/agent_play/agent_play_bridge_main.gd`, or author a bridge scene in the Godot
 editor and use `--bridge-scene`.
 
+When a replay diverges or is rejected, `replay-diff` compares two replay files and prints metadata,
+seed, input and JSON-pointer field differences, optionally annotated with the adapter's observation
+schema; see [comparing replays](docs/protocol.md#comparing-replays).
+
 ## Releases
 
 Pin a tagged release (SemVer) instead of tracking `main`. Download `godot-agent-play-vX.Y.Z.zip` from
@@ -109,7 +118,8 @@ To update, unzip the new `vX.Y.Z` release into a new folder, point the client at
 addon. Each release also attaches the npm tarball and `SHA256SUMS.txt`. See
 [Releases and versioning](docs/development.md#releases-and-versioning) for the version bump checklist
 and release steps, and [protocol versioning](docs/protocol.md#versioning) for how package SemVer
-relates to `protocolVersion`, replay `schemaVersion` and `observationSchemaVersion`.
+relates to `protocolVersion`, replay `schemaVersion` (currently `2`; `1` is still readable) and
+`observationSchemaVersion`.
 
 ## Documentation
 
@@ -117,7 +127,7 @@ relates to `protocolVersion`, replay `schemaVersion` and `observationSchemaVersi
 | --- | --- |
 | Adapt my game: adapter contract, manifest, policies, determinism | [docs/adapting.md](docs/adapting.md) |
 | Connect VS Code Copilot, Claude, Codex, Cursor, Windsurf, Cline and more | [docs/clients.md](docs/clients.md) |
-| Understand the bridge protocol, conditions, replays, limits and versioning | [docs/protocol.md](docs/protocol.md) |
+| Understand the bridge protocol, conditions, replays, replay diffs, limits and versioning | [docs/protocol.md](docs/protocol.md) |
 | Pin, update or cut a tagged release; version bump checklist | [Releases and versioning](docs/development.md#releases-and-versioning) |
 | See the demo media and how it was captured | [docs/media/README.md](docs/media/README.md) |
 | Report a vulnerability or review the threat model | [SECURITY.md](SECURITY.md), [docs/security.md](docs/security.md) |

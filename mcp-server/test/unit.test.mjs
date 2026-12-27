@@ -13,7 +13,19 @@ import {
   resolveGodotPath,
 } from "../src/cli.js";
 import { buildClientConfig, CLI_PATH, CLIENT_NAMES, SERVER_KEY } from "../src/clients.js";
-import { PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION } from "../src/protocol.js";
+import {
+  OLDEST_REPLAY_SCHEMA_VERSION,
+  PROTOCOL_VERSION,
+  REPLAY_SCHEMA_VERSION,
+  SERVER_NAME,
+  SERVER_VERSION,
+} from "../src/protocol.js";
+import { ReplayError, parseReplayText, validateReplayMetadata } from "../src/replay.js";
+import {
+  diffReplays,
+  formatReplayDiff,
+  parseObservationSchema,
+} from "../src/replay-diff.js";
 import { initAdapter, ScaffoldError } from "../src/scaffold.js";
 import { buildTools, validateManifest } from "../src/server.js";
 import {
@@ -788,6 +800,9 @@ test("buildTools exposes the generic tool set driven by the manifest", () => {
 
   assert.match(byName.step.description, /Fields: moveX, moveZ, attack, pause\./);
   assert.match(byName.observe.description, /observation schema version 1/);
+  assert.match(byName.save_replay.description, /schemaVersion 2 replay/);
+  assert.match(byName.load_replay.description, /schemaVersion 2 checks adapter, protocolVersion/);
+  assert.match(byName.load_replay.description, /schemaVersion 1 replays are still accepted/);
   assert.equal(byName.save_replay.inputSchema.properties.name.pattern, "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$");
   assert.equal(byName.save_replay.inputSchema.required[0], "name");
   assert.equal(byName.load_replay.inputSchema.required[0], "name");
@@ -817,6 +832,648 @@ test("package manifest names the CLI and protocol constants stay aligned", () =>
   assert.ok(pkg.files.includes("CHANGELOG.md"));
   assert.equal(pkg.scripts["release:check"], "node mcp-server/scripts/release.mjs check");
   assert.equal(pkg.scripts["release:smoke"], "node mcp-server/scripts/release.mjs smoke");
+  assert.equal(REPLAY_SCHEMA_VERSION, 2);
+  assert.equal(OLDEST_REPLAY_SCHEMA_VERSION, 1);
+});
+
+const REPLAY_METADATA = {
+  adapter: "fixture",
+  protocolVersion: PROTOCOL_VERSION,
+  observationSchemaVersion: 1,
+  manifestHash: "a".repeat(64),
+  godotVersion: "4.8.stable",
+};
+
+const REPLAY_OBSERVATION_SCHEMA = {
+  type: "object",
+  required: ["schemaVersion", "tick", "seed", "state", "timeSeconds", "player", "enemy", "kills"],
+  properties: {
+    schemaVersion: { type: "integer", const: 1 },
+    tick: { type: "integer" },
+    seed: { type: "integer" },
+    state: { type: "string", enum: ["Running", "Paused"], description: "Run state." },
+    timeSeconds: { type: "number" },
+    player: {
+      type: "object",
+      required: ["x", "z"],
+      properties: { x: { type: "number" }, z: { type: "number" } },
+    },
+    enemy: {
+      type: "object",
+      required: ["x", "z", "health"],
+      properties: {
+        x: { type: "number" },
+        z: { type: "number" },
+        health: { type: "integer" },
+      },
+    },
+    kills: { type: "integer" },
+  },
+};
+
+function replayDocument(overrides = {}) {
+  return {
+    schemaVersion: REPLAY_SCHEMA_VERSION,
+    metadata: { ...REPLAY_METADATA },
+    seed: 24301,
+    ticks: 2,
+    inputs: [
+      { moveX: 0, moveZ: 1, attack: false, pause: false },
+      { moveX: 0, moveZ: 1, attack: true, pause: false },
+    ],
+    observations: [
+      {
+        schemaVersion: 1,
+        tick: 0,
+        seed: 24301,
+        state: "Running",
+        timeSeconds: 0,
+        player: { x: 0, z: 0 },
+        enemy: { x: -0.25, z: 3, health: 30 },
+        kills: 0,
+      },
+      {
+        schemaVersion: 1,
+        tick: 1,
+        seed: 24301,
+        state: "Running",
+        timeSeconds: 0.016667,
+        player: { x: 0, z: 0.08 },
+        enemy: { x: -0.25, z: 3, health: 30 },
+        kills: 0,
+      },
+      {
+        schemaVersion: 1,
+        tick: 2,
+        seed: 24301,
+        state: "Running",
+        timeSeconds: 0.033333,
+        player: { x: 0, z: 0.16 },
+        enemy: { x: -0.25, z: 3, health: 30 },
+        kills: 0,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function legacyV1ReplayDocument() {
+  const document = replayDocument();
+  delete document.metadata;
+  document.schemaVersion = OLDEST_REPLAY_SCHEMA_VERSION;
+  return document;
+}
+
+function parseDocument(document) {
+  return parseReplayText(JSON.stringify(document));
+}
+
+test("replay parser accepts v1 and v2 envelopes and validates metadata and fields", () => {
+  const v2 = parseDocument(replayDocument());
+  assert.equal(v2.schemaVersion, 2);
+  assert.deepEqual(v2.metadata, REPLAY_METADATA);
+  assert.equal(v2.seed, 24301);
+  assert.equal(v2.ticks, 2);
+  assert.equal(v2.inputs.length, 2);
+  assert.equal(v2.observations.length, 3);
+
+  const v1 = parseDocument(legacyV1ReplayDocument());
+  assert.equal(v1.schemaVersion, 1);
+  assert.equal(v1.metadata, null);
+  assert.equal(v1.seed, 24301);
+  assert.equal(v1.inputs.length, 2);
+
+  const withoutGodotVersion = replayDocument();
+  delete withoutGodotVersion.metadata.godotVersion;
+  const parsedMinimal = parseDocument(withoutGodotVersion);
+  assert.deepEqual(parsedMinimal.metadata, {
+    adapter: "fixture",
+    protocolVersion: 1,
+    observationSchemaVersion: 1,
+    manifestHash: "a".repeat(64),
+  });
+
+  assert.throws(
+    () => parseReplayText(" "),
+    (error) => error instanceof ReplayError && /Replay is empty\./.test(error.message),
+  );
+  assert.throws(
+    () => parseReplayText("{"),
+    (error) => error instanceof ReplayError && /Replay is not valid JSON/.test(error.message),
+  );
+  assert.throws(
+    () => parseReplayText("[]"),
+    (error) => error instanceof ReplayError && /Replay must be a JSON object\./.test(error.message),
+  );
+  assert.throws(
+    () => parseReplayText(JSON.stringify({ schemaVersion: "2" })),
+    (error) => error instanceof ReplayError && /integer 'schemaVersion'/.test(error.message),
+  );
+  assert.throws(
+    () => parseDocument(replayDocument({ schemaVersion: 3 })),
+    (error) =>
+      error instanceof ReplayError &&
+      /Unsupported replay schemaVersion 3; expected 1 or 2\./.test(error.message),
+  );
+  const missingMetadata = replayDocument();
+  delete missingMetadata.metadata;
+  assert.throws(
+    () => parseDocument(missingMetadata),
+    (error) => error instanceof ReplayError && /requires a 'metadata' object/.test(error.message),
+  );
+  assert.throws(
+    () => parseDocument({ ...legacyV1ReplayDocument(), metadata: REPLAY_METADATA }),
+    (error) => error instanceof ReplayError && /unknown field 'metadata'/.test(error.message),
+  );
+  assert.throws(
+    () => parseDocument({ ...replayDocument(), extra: true }),
+    (error) => error instanceof ReplayError && /unknown field 'extra'/.test(error.message),
+  );
+  assert.throws(
+    () => validateReplayMetadata({ ...REPLAY_METADATA, extra: true }),
+    (error) => error instanceof ReplayError && /unknown field 'extra'/.test(error.message),
+  );
+  assert.throws(
+    () => validateReplayMetadata({ ...REPLAY_METADATA, adapter: " " }),
+    (error) => error instanceof ReplayError && /non-empty string 'adapter'/.test(error.message),
+  );
+  assert.throws(
+    () => validateReplayMetadata({ ...REPLAY_METADATA, protocolVersion: 0 }),
+    (error) => error instanceof ReplayError && /positive integer 'protocolVersion'/.test(error.message),
+  );
+  assert.throws(
+    () => validateReplayMetadata({ ...REPLAY_METADATA, observationSchemaVersion: "1" }),
+    (error) =>
+      error instanceof ReplayError && /positive integer 'observationSchemaVersion'/.test(error.message),
+  );
+  assert.throws(
+    () => validateReplayMetadata({ ...REPLAY_METADATA, manifestHash: "" }),
+    (error) => error instanceof ReplayError && /non-empty string 'manifestHash'/.test(error.message),
+  );
+  assert.throws(
+    () => validateReplayMetadata({ ...REPLAY_METADATA, godotVersion: " " }),
+    (error) =>
+      error instanceof ReplayError && /'godotVersion' must be a non-empty string/.test(error.message),
+  );
+  assert.throws(
+    () => parseDocument(replayDocument({ seed: -1 })),
+    (error) => error instanceof ReplayError && /non-negative integer 'seed'/.test(error.message),
+  );
+  assert.throws(
+    () => parseDocument(replayDocument({ ticks: 1 })),
+    (error) => error instanceof ReplayError && /'ticks' must equal the number of inputs/.test(error.message),
+  );
+  assert.throws(
+    () => parseDocument(replayDocument({ observations: [{ tick: 0 }] })),
+    (error) => error instanceof ReplayError && /expected 3 observations/.test(error.message),
+  );
+  assert.throws(
+    () => parseDocument(replayDocument({ inputs: [1, 2] })),
+    (error) => error instanceof ReplayError && /inputs must be JSON objects/.test(error.message),
+  );
+  assert.throws(
+    () => parseDocument(replayDocument({ observations: [{}, "x", {}] })),
+    (error) => error instanceof ReplayError && /observations must be JSON objects/.test(error.message),
+  );
+});
+
+test("replay-diff parses files, schema and optional adapter options and rejects invalid invocations", () => {
+  const cwd = tempDir("gap-diff-cli-");
+  const base = parseCliArgs(["replay-diff", "a.json", "b.json"], { cwd, env: {} });
+  assert.deepEqual(base, {
+    command: "replay-diff",
+    fileA: join(cwd, "a.json"),
+    fileB: join(cwd, "b.json"),
+    schemaPath: "",
+    projectDir: cwd,
+    adapterPath: "",
+    runtimePath: "",
+    bridgeScene: "",
+    godotPath: "",
+    godotArgs: [],
+  });
+
+  const withSchema = parseCliArgs(["replay-diff", "a.json", "b.json", "--schema", "schema.json"], {
+    cwd,
+    env: {},
+  });
+  assert.equal(withSchema.schemaPath, join(cwd, "schema.json"));
+  assert.equal(
+    parseCliArgs(["replay-diff", "a.json", "b.json", "--schema=schema.json"], { cwd, env: {} }).schemaPath,
+    join(cwd, "schema.json"),
+  );
+
+  const withAdapter = parseCliArgs(
+    [
+      "replay-diff",
+      "a.json",
+      "b.json",
+      "--project",
+      "game",
+      "--adapter",
+      "res://AgentPlay/GameAdapter.gd",
+      "--godot-arg=--fixed-fps",
+      "--godot-arg",
+      "60",
+    ],
+    { cwd, env: { GODOT_BIN: "env-godot" } },
+  );
+  assert.equal(withAdapter.projectDir, join(cwd, "game"));
+  assert.equal(withAdapter.adapterPath, "res://AgentPlay/GameAdapter.gd");
+  assert.equal(withAdapter.godotPath, "env-godot");
+  assert.deepEqual(withAdapter.godotArgs, ["--fixed-fps", "60"]);
+
+  const withScene = parseCliArgs(
+    ["replay-diff", "a.json", "b.json", "--bridge-scene", "res://Bridge.tscn", "--godot", "/opt/godot"],
+    { cwd, env: {} },
+  );
+  assert.equal(withScene.bridgeScene, "res://Bridge.tscn");
+  assert.equal(withScene.godotPath, "/opt/godot");
+
+  assert.deepEqual(parseCliArgs(["replay-diff", "--help"], { cwd, env: {} }), { command: "help" });
+
+  for (const argv of [
+    ["replay-diff"],
+    ["replay-diff", "a.json"],
+    ["replay-diff", "a.json", "b.json", "c.json"],
+  ]) {
+    assert.throws(
+      () => parseCliArgs(argv, { cwd, env: {} }),
+      (error) => error instanceof CliError && /requires two replay files/.test(error.message),
+    );
+  }
+  assert.throws(
+    () => parseCliArgs(["replay-diff", "a.json", "b.json", "--bogus"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Unknown replay-diff option: --bogus/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["replay-diff", "a.json", "b.json", "--schema"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Option --schema requires a value/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["replay-diff", "a.json", "b.json", "--schema="], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Option --schema requires a value/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      parseCliArgs(["replay-diff", "a.json", "b.json", "--adapter", "AgentPlay/GameAdapter.gd"], {
+        cwd,
+        env: {},
+      }),
+    (error) => error instanceof CliError && /--adapter must be a res:\/\/ path/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      parseCliArgs(
+        [
+          "replay-diff",
+          "a.json",
+          "b.json",
+          "--adapter",
+          "res://A.gd",
+          "--bridge-scene",
+          "res://B.tscn",
+        ],
+        { cwd, env: {} },
+      ),
+    (error) => error instanceof CliError && /mutually exclusive/.test(error.message),
+  );
+  assert.throws(
+    () =>
+      parseCliArgs(
+        ["replay-diff", "a.json", "b.json", "--runtime", "res://addons/agent_play/agent_play_bridge_main.gd"],
+        { cwd, env: {} },
+      ),
+    (error) => error instanceof CliError && /--runtime requires --adapter/.test(error.message),
+  );
+  assert.throws(
+    () => parseCliArgs(["replay-diff", "a.json", "b.json", "--project", "game"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Provide --adapter/.test(error.message),
+  );
+});
+
+test("replay-diff reports identical replays and field-level differences", () => {
+  const identical = diffReplays(parseDocument(replayDocument()), parseDocument(replayDocument()), {
+    fileA: "a.json",
+    fileB: "b.json",
+  });
+  assert.equal(identical.identical, true);
+  const identicalText = formatReplayDiff(identical);
+  assert.match(
+    identicalText,
+    /^Replay A: a\.json \(schemaVersion 2, adapter fixture, 2 ticks, 3 observations\)$/m,
+  );
+  assert.match(
+    identicalText,
+    /^Replay B: b\.json \(schemaVersion 2, adapter fixture, 2 ticks, 3 observations\)$/m,
+  );
+  assert.match(identicalText, /^schemaVersion: same \(2\)$/m);
+  assert.match(identicalText, /^metadata: identical$/m);
+  assert.match(identicalText, /^seed: same \(24301\)$/m);
+  assert.match(identicalText, /^ticks: same \(2\)$/m);
+  assert.match(identicalText, /^inputs: identical \(2 ticks\)$/m);
+  assert.match(identicalText, /^observations: identical \(3 observations\)$/m);
+  assert.match(identicalText, /^result: identical$/m);
+
+  const changed = replayDocument();
+  changed.metadata.manifestHash = "b".repeat(64);
+  changed.seed = 99;
+  changed.inputs[1].moveZ = 0;
+  changed.observations[1].player.z = 0.16;
+  changed.observations[2].kills = 1;
+  const diff = diffReplays(parseDocument(replayDocument()), parseDocument(changed), {
+    fileA: "a.json",
+    fileB: "b.json",
+  });
+  assert.equal(diff.identical, false);
+  assert.deepEqual(
+    diff.metadataEntries.map((entry) => [entry.kind, entry.pointer]),
+    [["changed", "/metadata/manifestHash"]],
+  );
+  assert.equal(diff.seedChanged, true);
+  assert.deepEqual(diff.differingInputTicks, [1]);
+  assert.equal(diff.firstObservationTick, 1);
+  const text = formatReplayDiff(diff);
+  assert.match(text, /^metadata:$/m);
+  assert.ok(text.includes(`  ~ /metadata/manifestHash: "${"a".repeat(64)}" -> "${"b".repeat(64)}"`));
+  assert.match(text, /^seed: 24301 -> 99$/m);
+  assert.match(text, /^inputs: 1 of 2 ticks differ$/m);
+  assert.match(text, /^  ~ \/inputs\/1\/moveZ: 1 -> 0$/m);
+  assert.match(text, /^observations: first difference at tick 1$/m);
+  assert.match(text, /^  ~ \/observations\/1\/player\/z: 0\.08 -> 0\.16$/m);
+  assert.ok(!text.includes("/observations/2"));
+  assert.match(text, /^result: different$/m);
+});
+
+test("replay-diff compares legacy v1 replays with v2 metadata", () => {
+  const v1 = parseDocument(legacyV1ReplayDocument());
+  const v1Same = diffReplays(v1, v1, { fileA: "v1a.json", fileB: "v1b.json" });
+  assert.equal(v1Same.identical, true);
+  const v1Text = formatReplayDiff(v1Same);
+  assert.match(v1Text, /^schemaVersion: same \(1\)$/m);
+  assert.match(v1Text, /^metadata: none \(schemaVersion 1\)$/m);
+  assert.doesNotMatch(v1Text, /adapter fixture/);
+
+  const v1VsV2 = diffReplays(v1, parseDocument(replayDocument()), {
+    fileA: "v1.json",
+    fileB: "v2.json",
+  });
+  assert.equal(v1VsV2.identical, false);
+  assert.equal(v1VsV2.schemaVersionA, 1);
+  assert.equal(v1VsV2.schemaVersionB, 2);
+  assert.ok(
+    v1VsV2.metadataEntries.some(
+      (entry) => entry.kind === "added" && entry.pointer === "/metadata/manifestHash",
+    ),
+  );
+  const text = formatReplayDiff(v1VsV2);
+  assert.match(text, /^schemaVersion: 1 -> 2$/m);
+  assert.match(text, /^metadata:$/m);
+  assert.match(text, /^  \+ \/metadata\/adapter: "fixture"$/m);
+  assert.match(text, /^result: different$/m);
+});
+
+test("replay-diff uses the observation schema for ordering and field annotations", () => {
+  const left = replayDocument();
+  const right = replayDocument();
+  right.observations[0].state = "Paused";
+  right.observations[0].player.x = 0.5;
+  delete right.observations[0].enemy.health;
+  right.observations[0].bonus = 5;
+  const diff = diffReplays(parseDocument(left), parseDocument(right), {
+    observationSchema: REPLAY_OBSERVATION_SCHEMA,
+    fileA: "a.json",
+    fileB: "b.json",
+  });
+  const text = formatReplayDiff(diff);
+  assert.match(text, /^observations: first difference at tick 0$/m);
+  assert.match(
+    text,
+    /^  ~ \/observations\/0\/state: "Running" -> "Paused" \(string: Run state\.\)$/m,
+  );
+  assert.match(text, /^  ~ \/observations\/0\/player\/x: 0 -> 0\.5 \(number\)$/m);
+  assert.match(text, /^  - \/observations\/0\/enemy\/health: 30 \(integer, required\)$/m);
+  assert.match(text, /^  \+ \/observations\/0\/bonus: 5 \(not in observation schema\)$/m);
+  const stateIndex = text.indexOf("/observations/0/state");
+  const playerIndex = text.indexOf("/observations/0/player/x");
+  const enemyIndex = text.indexOf("/observations/0/enemy/health");
+  const bonusIndex = text.indexOf("/observations/0/bonus");
+  assert.ok(stateIndex < playerIndex && playerIndex < enemyIndex && enemyIndex < bonusIndex);
+
+  const noSchema = diffReplays(parseDocument(left), parseDocument(right), {
+    fileA: "a.json",
+    fileB: "b.json",
+  });
+  const noSchemaText = formatReplayDiff(noSchema);
+  assert.match(noSchemaText, /^  ~ \/observations\/0\/state: "Running" -> "Paused"$/m);
+  assert.match(noSchemaText, /^  \+ \/observations\/0\/bonus: 5$/m);
+  assert.ok(
+    noSchemaText.indexOf("/observations/0/bonus") < noSchemaText.indexOf("/observations/0/enemy/health"),
+  );
+});
+
+test("replay-diff escapes JSON pointer segments and reports length differences", () => {
+  const left = replayDocument();
+  left.observations[0]["a/b~c"] = 1;
+  const right = replayDocument();
+  right.observations[0]["a/b~c"] = 2;
+  const escaped = diffReplays(parseDocument(left), parseDocument(right), { fileA: "a", fileB: "b" });
+  assert.match(formatReplayDiff(escaped), /~ \/observations\/0\/a~1b~0c: 1 -> 2/);
+
+  const base = replayDocument();
+  const longer = replayDocument({
+    ticks: 3,
+    inputs: [
+      { moveX: 0, moveZ: 1, attack: false, pause: false },
+      { moveX: 0, moveZ: 1, attack: true, pause: false },
+      { moveX: 1, moveZ: 0, attack: false, pause: false },
+    ],
+    observations: [
+      ...base.observations,
+      {
+        schemaVersion: 1,
+        tick: 3,
+        seed: 24301,
+        state: "Running",
+        timeSeconds: 0.05,
+        player: { x: 0.08, z: 0.16 },
+        enemy: { x: -0.25, z: 3, health: 30 },
+        kills: 0,
+      },
+    ],
+  });
+  const longerDiff = diffReplays(parseDocument(replayDocument()), parseDocument(longer), {
+    fileA: "short.json",
+    fileB: "long.json",
+  });
+  const longerText = formatReplayDiff(longerDiff);
+  assert.match(longerText, /^ticks: 2 -> 3$/m);
+  assert.match(longerText, /^inputs: 1 of 3 ticks differ \(A has 2, B has 3\)$/m);
+  assert.match(
+    longerText,
+    /^  \+ \/inputs\/2: \{"moveX":1,"moveZ":0,"attack":false,"pause":false\}$/m,
+  );
+  assert.match(longerText, /^observations: first difference at tick 3 \(missing in A\)$/m);
+  assert.match(longerText, /^  \+ \/observations\/3: \{/m);
+  assert.match(longerText, /^result: different$/m);
+
+  const reversed = diffReplays(parseDocument(longer), parseDocument(replayDocument()), {
+    fileA: "long.json",
+    fileB: "short.json",
+  });
+  const reversedText = formatReplayDiff(reversed);
+  assert.match(reversedText, /^ticks: 3 -> 2$/m);
+  assert.match(reversedText, /^  - \/inputs\/2:/m);
+  assert.match(reversedText, /^observations: first difference at tick 3 \(missing in B\)$/m);
+  assert.match(reversedText, /^  - \/observations\/3: \{/m);
+});
+
+test("replay-diff caps detailed input and observation differences", () => {
+  const ticks = 12;
+  const inputs = [];
+  const observations = [];
+  for (let index = 0; index <= ticks; index++) {
+    observations.push({ tick: index, value: 0 });
+    if (index < ticks) {
+      inputs.push({ moveX: 0, moveZ: 1, attack: false, pause: false });
+    }
+  }
+  const left = replayDocument({ ticks, inputs, observations });
+  const right = replayDocument({
+    ticks,
+    inputs: inputs.map((input, index) => ({ ...input, moveZ: index === 0 ? 1 : 0 })),
+    observations,
+  });
+  const text = formatReplayDiff(
+    diffReplays(parseDocument(left), parseDocument(right), { fileA: "a", fileB: "b" }),
+  );
+  assert.match(text, /^inputs: 11 of 12 ticks differ$/m);
+  assert.match(text, /^  ~ \/inputs\/1\/moveZ: 1 -> 0$/m);
+  assert.match(text, /^  ~ \/inputs\/10\/moveZ: 1 -> 0$/m);
+  assert.doesNotMatch(text, /\/inputs\/11\//);
+  assert.match(text, /^  \.\.\. and 1 more differing input ticks$/m);
+  assert.match(text, /^observations: identical \(13 observations\)$/m);
+
+  const wideFields = (value) =>
+    Object.fromEntries(Array.from({ length: 50 }, (_, index) => [`k${String(index).padStart(2, "0")}`, value]));
+  const wideLeft = replayDocument({ ticks: 0, inputs: [], observations: [wideFields(0)] });
+  const wideRight = replayDocument({ ticks: 0, inputs: [], observations: [wideFields(1)] });
+  const wideText = formatReplayDiff(
+    diffReplays(parseDocument(wideLeft), parseDocument(wideRight), { fileA: "a", fileB: "b" }),
+  );
+  assert.match(wideText, /^observations: first difference at tick 0$/m);
+  assert.match(wideText, /^  \.\.\. and 10 more differences$/m);
+});
+
+test("replay-diff reads observation schemas from schema or manifest files", () => {
+  assert.deepEqual(
+    parseObservationSchema(JSON.stringify(REPLAY_OBSERVATION_SCHEMA)),
+    REPLAY_OBSERVATION_SCHEMA,
+  );
+  assert.deepEqual(
+    parseObservationSchema(
+      JSON.stringify({ observationSchemaVersion: 1, observationSchema: REPLAY_OBSERVATION_SCHEMA }),
+    ),
+    REPLAY_OBSERVATION_SCHEMA,
+  );
+  assert.throws(
+    () => parseObservationSchema("[]"),
+    (error) => error instanceof ReplayError && /must be a JSON object/.test(error.message),
+  );
+  assert.throws(
+    () => parseObservationSchema("{"),
+    (error) => error instanceof ReplayError && /is not valid JSON/.test(error.message),
+  );
+});
+
+test("replay-diff command prints readable diffs and exit codes", () => {
+  const cwd = tempDir("gap-diff-bin-");
+  const binPath = join(PACKAGE_ROOT, "mcp-server", "bin", "godot-agent-play.js");
+  const base = replayDocument();
+  const changed = replayDocument();
+  changed.metadata.manifestHash = "b".repeat(64);
+  changed.seed = 99;
+  changed.inputs[1].moveZ = 0;
+  changed.observations[1].player.z = 0.16;
+  changed.observations[1].bonus = true;
+  changed.observations[2].kills = 1;
+  const aPath = join(cwd, "a.json");
+  const bPath = join(cwd, "b.json");
+  writeFileSync(aPath, JSON.stringify(base));
+  writeFileSync(bPath, JSON.stringify(changed));
+
+  const run = (args) =>
+    spawnSync(process.execPath, [binPath, "replay-diff", ...args], {
+      cwd,
+      encoding: "utf8",
+      windowsHide: true,
+    });
+
+  const same = run([aPath, aPath]);
+  assert.equal(same.status, 0, same.stderr);
+  assert.equal(same.stderr, "");
+  assert.match(same.stdout, /^result: identical$/m);
+
+  const diff = run([aPath, bPath]);
+  assert.equal(diff.status, 1, diff.stderr);
+  assert.equal(diff.stderr, "");
+  assert.match(diff.stdout, /^seed: 24301 -> 99$/m);
+  assert.match(diff.stdout, /^inputs: 1 of 2 ticks differ$/m);
+  assert.match(diff.stdout, /^  ~ \/inputs\/1\/moveZ: 1 -> 0$/m);
+  assert.match(diff.stdout, /^observations: first difference at tick 1$/m);
+  assert.match(diff.stdout, /^  ~ \/observations\/1\/player\/z: 0\.08 -> 0\.16$/m);
+  assert.match(diff.stdout, /^  \+ \/observations\/1\/bonus: true$/m);
+  assert.doesNotMatch(diff.stdout, /\/observations\/2/);
+  assert.match(diff.stdout, /^result: different$/m);
+
+  const manifestPath = join(cwd, "manifest.json");
+  writeFileSync(
+    manifestPath,
+    JSON.stringify({ name: "fixture", observationSchema: REPLAY_OBSERVATION_SCHEMA }),
+  );
+  const annotated = run([aPath, bPath, "--schema", manifestPath]);
+  assert.equal(annotated.status, 1, annotated.stderr);
+  assert.match(annotated.stdout, /~ \/observations\/1\/player\/z: 0\.08 -> 0\.16 \(number\)/);
+  assert.match(annotated.stdout, /\+ \/observations\/1\/bonus: true \(not in observation schema\)/);
+
+  const bareSchemaPath = join(cwd, "schema.json");
+  writeFileSync(bareSchemaPath, JSON.stringify(REPLAY_OBSERVATION_SCHEMA));
+  const bareAnnotated = run([aPath, bPath, `--schema=${bareSchemaPath}`]);
+  assert.equal(bareAnnotated.status, 1, bareAnnotated.stderr);
+  assert.match(bareAnnotated.stdout, /~ \/observations\/1\/player\/z: 0\.08 -> 0\.16 \(number\)/);
+
+  const badPath = join(cwd, "bad.json");
+  writeFileSync(badPath, "{not json");
+  const invalid = run([aPath, badPath]);
+  assert.equal(invalid.status, 2);
+  assert.equal(invalid.stdout, "");
+  assert.match(invalid.stderr, /not valid JSON/);
+
+  const missing = run([aPath, join(cwd, "missing.json")]);
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /Replay file not found:/);
+
+  const badSchemaPath = join(cwd, "bad-schema.json");
+  writeFileSync(badSchemaPath, "[]");
+  const invalidSchema = run([aPath, bPath, "--schema", badSchemaPath]);
+  assert.equal(invalidSchema.status, 2);
+  assert.match(invalidSchema.stderr, /must be a JSON object/);
+
+  const missingMetadataDocument = replayDocument();
+  delete missingMetadataDocument.metadata;
+  const missingMetadataPath = join(cwd, "missing-metadata.json");
+  writeFileSync(missingMetadataPath, JSON.stringify(missingMetadataDocument));
+  const missingMetadata = run([missingMetadataPath, aPath]);
+  assert.equal(missingMetadata.status, 2);
+  assert.match(missingMetadata.stderr, /requires a 'metadata' object/);
+
+  const badArgs = run([aPath]);
+  assert.equal(badArgs.status, 2);
+  assert.match(badArgs.stderr, /requires two replay files/);
+
+  const help = run(["--help"]);
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /replay-diff/);
 });
 
 test("release tag checks enforce SemVer and keep package, server and changelog versions aligned", () => {

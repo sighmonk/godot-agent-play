@@ -19,6 +19,7 @@ export function usage() {
     "  godot-agent-play config --client <name> [--project <dir>] [--adapter <path> | --bridge-scene <path>]",
     "  godot-agent-play init-adapter <project> [--name <Name>] [--force]",
     "  godot-agent-play install-addon <project> [--force]",
+    "  godot-agent-play replay-diff <a.json> <b.json> [--schema <path>]",
     "  godot-agent-play --help | --version",
     "",
     "Launch modes (one GDScript runtime, two ways to run it):",
@@ -49,6 +50,17 @@ export function usage() {
     "  --replays-dir <dir>    Add --replays-dir <dir> to the generated config",
     "  --godot-arg <arg>      Add an extra Godot argument to the generated config (repeatable)",
     "  --node <path>          Node executable for the generated config (default: current node)",
+    "",
+    "Replay diff options (godot-agent-play replay-diff <a.json> <b.json>):",
+    "  --schema <path>        Observation JSON schema or adapter manifest JSON (uses its",
+    "                         observationSchema) to annotate changed observation fields",
+    "  --project <dir>        Godot project directory (default: current directory)",
+    "  --adapter <res://...>  Read the observation schema from this adapter's manifest",
+    "  --runtime <res://...>  Optional project addon launcher (requires --adapter)",
+    "  --bridge-scene <path>  Read the observation schema through an editor-authored bridge scene",
+    "  --godot <path>         Godot 4 executable used to read the adapter manifest",
+    "  --godot-arg <arg>      Extra Godot argument for the manifest lookup (repeatable)",
+    "  Exits 0 when the replays are identical, 1 when they differ and 2 on errors.",
     "",
     "The adapter script implements the GDScript adapter contract (see docs/adapting.md); a bridge",
     "scene root uses res://addons/agent_play/agent_play_bridge.gd and has the adapter as a child.",
@@ -124,7 +136,88 @@ export function parseCliArgs(argv, options = {}) {
   if (first === "config") {
     return parseConfigArgs(argv.slice(1), { cwd, env, ...options });
   }
+  if (first === "replay-diff") {
+    return parseReplayDiffArgs(argv.slice(1), { cwd, env, ...options });
+  }
   return parseServeArgs(argv, { cwd, env, ...options });
+}
+
+function parseReplayDiffArgs(argv, options) {
+  const { cwd } = options;
+  const files = [];
+  const godotArgs = [];
+  let schemaPath = "";
+  let projectDir = cwd;
+  let adapterPath = "";
+  let runtimePath = "";
+  let bridgeScene = "";
+  let godotPath = "";
+  let bridgeOptionsUsed = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--help" || arg === "-h") {
+      return { command: "help" };
+    }
+    const nextValue = () => {
+      const value = argv[++i];
+      if (value === undefined || value.length === 0 || value.startsWith("--")) {
+        throw new CliError(`Option ${arg} requires a value.`);
+      }
+      return value;
+    };
+    if (arg === "--schema") {
+      schemaPath = resolve(cwd, nextValue());
+    } else if (arg.startsWith("--schema=")) {
+      const value = arg.slice("--schema=".length);
+      if (value.length === 0) {
+        throw new CliError("Option --schema requires a value.");
+      }
+      schemaPath = resolve(cwd, value);
+    } else if (arg === "--project") {
+      projectDir = resolve(cwd, nextValue());
+      bridgeOptionsUsed = true;
+    } else if (arg === "--adapter") {
+      adapterPath = nextValue().trim();
+      bridgeOptionsUsed = true;
+    } else if (arg === "--runtime") {
+      runtimePath = nextValue().trim();
+      bridgeOptionsUsed = true;
+    } else if (arg === "--bridge-scene") {
+      bridgeScene = nextValue().trim();
+      bridgeOptionsUsed = true;
+    } else if (arg === "--godot") {
+      godotPath = nextValue();
+      bridgeOptionsUsed = true;
+    } else if (arg === "--godot-arg" || arg.startsWith("--godot-arg=")) {
+      godotArgs.push(readGodotArg(arg, argv, () => ++i));
+      bridgeOptionsUsed = true;
+    } else if (arg.startsWith("-")) {
+      throw new CliError(`Unknown replay-diff option: ${arg}`);
+    } else {
+      files.push(resolve(cwd, arg));
+    }
+  }
+  if (files.length !== 2) {
+    throw new CliError("replay-diff requires two replay files: replay-diff <a.json> <b.json>.");
+  }
+  let target = { adapterPath: "", runtimePath: "", bridgeScene: "" };
+  let resolvedGodot = "";
+  if (bridgeOptionsUsed) {
+    target = resolveBridgeTarget({ adapterPath, runtimePath, bridgeScene });
+    resolvedGodot = godotPath || resolveGodotPath(options);
+  }
+  return {
+    command: "replay-diff",
+    fileA: files[0],
+    fileB: files[1],
+    schemaPath,
+    projectDir,
+    adapterPath: target.adapterPath,
+    runtimePath: target.runtimePath,
+    bridgeScene: target.bridgeScene,
+    godotPath: resolvedGodot,
+    godotArgs,
+  };
 }
 
 function parseInitAdapterArgs(argv, { cwd }) {

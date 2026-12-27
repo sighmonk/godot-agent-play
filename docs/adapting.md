@@ -139,6 +139,12 @@ before readiness and the MCP server validates it again before building tools:
 `agent_play_manifest.gd` performs the validation; `agent_play_json.gd` provides the canonical JSON
 encoder shared by the bridge and fixture.
 
+Replays saved with `schemaVersion` 2 record the manifest `name`, `protocolVersion`,
+`observationSchemaVersion` and the SHA-256 of the canonical `to_json()` manifest as `manifestHash`.
+Any manifest change (schemas, metrics, policies, scenarios, descriptions) changes the hash;
+`replay_verify` then rejects older replays with an actionable error before replaying, so re-record
+replays after changing the manifest. `schemaVersion` 1 replays have no metadata and remain readable.
+
 ### Reference manifest
 
 `Fixture/FixtureAdapter.gd` declares:
@@ -187,7 +193,8 @@ version stays pinned:
 Do not mix an addon version with an incompatible MCP server protocol version: update both from the
 same repository revision and confirm the bridge handshake reports the expected `protocolVersion`
 (currently `1`). After updating, run your sandbox/runner checks and `list_scenarios` + one replay
-save/load through the MCP server.
+save/load through the MCP server. `schemaVersion` 2 replays record the adapter manifest hash;
+`schemaVersion` 1 replays remain readable but carry no metadata to check against the adapter.
 
 ## Scaffolding an adapter
 
@@ -314,7 +321,8 @@ with `DONE` (seed, ticks, policy, reach status) and exits 0, or prints `FAIL <me
 `Fixture/FixtureSandbox.gd` checks the core rules and reference adapter without the MCP server:
 seeded determinism, action normalization, pause/resume, batch vs single stepping parity, 10 repeated
 runs with identical canonical traces, scenario execution, condition evaluation, manifest
-validation, canonical JSON formatting and replay build/verify:
+validation, canonical JSON formatting and replay build/parse/verify including `schemaVersion` 2
+metadata and `schemaVersion` 1 compatibility:
 
 ```powershell
 godot --headless --path . --script res://Fixture/FixtureSandbox.gd
