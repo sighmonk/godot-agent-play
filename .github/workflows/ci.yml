@@ -67,6 +67,9 @@ jobs:
             echo "::endgroup::"
           done
 
+      - name: Run fixture scenarios against golden replays
+        run: node mcp-server/bin/godot-agent-play.js test --project . --adapter res://Fixture/FixtureAdapter.gd --golden Fixture/golden
+
       - name: Run Node unit tests
         run: node --test mcp-server/test/unit.test.mjs
 
@@ -143,6 +146,9 @@ jobs:
             fi
             echo "::endgroup::"
           done
+
+      - name: Run fixture scenarios against golden replays
+        run: node mcp-server/bin/godot-agent-play.js test --project . --adapter res://Fixture/FixtureAdapter.gd --golden Fixture/golden
 
       - name: Run Node unit tests
         run: node --test mcp-server/test/unit.test.mjs

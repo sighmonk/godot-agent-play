@@ -11,6 +11,7 @@ import { buildClientConfig } from "../src/clients.js";
 import { SERVER_VERSION } from "../src/protocol.js";
 import { formatScaffoldInstructions, initAdapter, ScaffoldError } from "../src/scaffold.js";
 import { createAgentPlayServer } from "../src/server.js";
+import { runTestCommand } from "../src/test-runner.js";
 
 async function main() {
   let parsed;
@@ -36,6 +37,10 @@ async function main() {
     const config = buildClientConfig(parsed);
     process.stdout.write(config.text);
     process.stderr.write(`${config.hint}\n`);
+    return;
+  }
+  if (parsed.command === "test") {
+    process.exitCode = await runTestCommand(parsed);
     return;
   }
   if (parsed.command === "init-adapter") {

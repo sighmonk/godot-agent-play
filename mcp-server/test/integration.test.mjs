@@ -23,6 +23,17 @@ function tempDir(prefix) {
   return dir;
 }
 
+function runCliCommand(commandArgs, options = {}) {
+  const binPath = fileURLToPath(new URL("../bin/godot-agent-play.js", import.meta.url));
+  return spawnSync(process.execPath, [binPath, ...commandArgs], {
+    cwd: PACKAGE_ROOT,
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 180000,
+    ...options,
+  });
+}
+
 function startMcpClient(args) {
   const binPath = fileURLToPath(new URL("../bin/godot-agent-play.js", import.meta.url));
   return startMcpProcess(process.execPath, [binPath, ...args], PACKAGE_ROOT);
@@ -625,6 +636,246 @@ test("generated GDScript adapter runs with the bundled no-addon runtime", { time
   } finally {
     await bridge.close();
   }
+});
+
+test("test command matches checked-in fixture goldens with JSON and JUnit reports", { timeout: 240000 }, () => {
+  const replaysDir = tempDir("gap-test-replays-");
+  const junitPath = join(tempDir("gap-test-junit-"), "nested", "junit.xml");
+  const goldenDir = join(PACKAGE_ROOT, "Fixture", "golden");
+  const result = runCliCommand([
+    "test",
+    "--project",
+    PACKAGE_ROOT,
+    "--adapter",
+    "res://Fixture/FixtureAdapter.gd",
+    "--golden",
+    goldenDir,
+    "--replays-dir",
+    replaysDir,
+    "--junit",
+    junitPath,
+    "--godot",
+    resolveGodotPath(),
+    "--json",
+  ]);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(result.stderr, "");
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.command, "test");
+  assert.equal(report.ok, true);
+  assert.equal(report.total, 2);
+  assert.equal(report.passed, 2);
+  assert.equal(report.failed, 0);
+  assert.equal(report.updateGolden, false);
+  assert.equal(report.repeat, 1);
+  assert.equal(report.goldenDir, goldenDir);
+  assert.equal(report.replaysDir, replaysDir);
+  assert.ok(report.elapsedMs >= 0);
+  assert.deepEqual(
+    report.results.map((entry) => entry.id),
+    ["idle-2s", "first-kill"],
+  );
+  assert.deepEqual(
+    report.results.map((entry) => entry.status),
+    ["passed", "passed"],
+  );
+  const idle = report.results[0];
+  assert.equal(idle.reached, true);
+  assert.equal(idle.outcome, "condition");
+  assert.equal(idle.ticks, 120);
+  assert.equal(idle.runs, 1);
+  assert.equal(idle.stable, true);
+  assert.equal(idle.golden, "match");
+  assert.equal(idle.matches, true);
+  assert.equal(idle.updated, false);
+  assert.equal(idle.firstDifference, null);
+  assert.equal(idle.error, null);
+  assert.equal(idle.replayPath, join(replaysDir, "idle-2s.json"));
+  assert.equal(idle.goldenPath, join(goldenDir, "idle-2s.json"));
+  const kill = report.results[1];
+  assert.equal(kill.reached, true);
+  assert.equal(kill.outcome, "condition");
+  assert.ok(kill.ticks > 0 && kill.ticks < 120);
+  assert.equal(kill.golden, "match");
+  assert.equal(kill.matches, true);
+  assert.equal(kill.updated, false);
+  assert.equal(kill.firstDifference, null);
+  assert.equal(kill.error, null);
+  for (const entry of report.results) {
+    const replayText = readFileSync(entry.replayPath, "utf8");
+    const goldenText = readFileSync(entry.goldenPath, "utf8");
+    assert.ok(goldenText.endsWith("\n"));
+    assert.equal(`${replayText}\n`, goldenText);
+  }
+  const junit = readFileSync(junitPath, "utf8");
+  assert.match(
+    junit,
+    /<testsuite name="godot-agent-play" tests="2" failures="0" errors="0" skipped="0" time="\d+\.\d{3}">/,
+  );
+  assert.match(junit, /<testcase classname="godot-agent-play" name="idle-2s" time="\d+\.\d{3}"\/>/);
+  assert.match(
+    junit,
+    /<testcase classname="godot-agent-play" name="first-kill" time="\d+\.\d{3}"\/>/,
+  );
+  assert.ok(!junit.includes("<failure"));
+});
+
+test("test command fails on tampered and missing golden replays", { timeout: 240000 }, () => {
+  const goldenDir = tempDir("gap-test-bad-golden-");
+  const replaysDir = tempDir("gap-test-bad-replays-");
+  const goodGolden = readFileSync(
+    join(PACKAGE_ROOT, "Fixture", "golden", "idle-2s.json"),
+    "utf8",
+  );
+  const tampered = JSON.parse(goodGolden);
+  tampered.observations[1] = { ...tampered.observations[1], tampered: true };
+  writeFileSync(join(goldenDir, "idle-2s.json"), JSON.stringify(tampered));
+  const result = runCliCommand([
+    "test",
+    "--project",
+    PACKAGE_ROOT,
+    "--adapter",
+    "res://Fixture/FixtureAdapter.gd",
+    "--golden",
+    goldenDir,
+    "--replays-dir",
+    replaysDir,
+    "--godot",
+    resolveGodotPath(),
+    "--json",
+  ]);
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.equal(result.stderr, "");
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, false);
+  assert.equal(report.total, 2);
+  assert.equal(report.passed, 0);
+  assert.equal(report.failed, 2);
+  const [idle, kill] = report.results;
+  assert.equal(idle.id, "idle-2s");
+  assert.equal(idle.status, "failed");
+  assert.equal(idle.reached, true);
+  assert.equal(idle.outcome, "condition");
+  assert.equal(idle.golden, "mismatch");
+  assert.equal(idle.matches, false);
+  assert.equal(idle.updated, false);
+  assert.equal(idle.firstDifference.tick, 1);
+  assert.match(idle.firstDifference.expected, /"tampered":true/);
+  assert.match(idle.firstDifference.actual, /"timeSeconds"/);
+  assert.equal(idle.error, "Golden replay mismatch at tick 1.");
+  assert.equal(kill.id, "first-kill");
+  assert.equal(kill.status, "failed");
+  assert.equal(kill.reached, true);
+  assert.equal(kill.outcome, "condition");
+  assert.equal(kill.golden, "missing");
+  assert.equal(kill.matches, false);
+  assert.equal(kill.updated, false);
+  assert.equal(kill.firstDifference, null);
+  assert.match(kill.error, /Golden replay not found:/);
+  assert.match(kill.error, /--update-golden/);
+  assert.ok(!existsSync(join(goldenDir, "first-kill.json")));
+  assert.ok(existsSync(join(replaysDir, "idle-2s.json")));
+  assert.ok(existsSync(join(replaysDir, "first-kill.json")));
+});
+
+test("test command fails when a scenario does not reach its condition", { timeout: 240000 }, () => {
+  const projectDir = tempDir("gap-test-unreached-");
+  writeFileSync(
+    join(projectDir, "project.godot"),
+    ["config_version=5", "", "[application]", "", 'config/name="Unreached"', ""].join("\n"),
+  );
+  mkdirSync(join(projectDir, "Fixture"), { recursive: true });
+  const adapterSource = readFileSync(join(PACKAGE_ROOT, "Fixture", "FixtureAdapter.gd"), "utf8");
+  const unreachedSource = adapterSource.replaceAll('"timeoutMs": 5000', '"timeoutMs": 100');
+  assert.notEqual(unreachedSource, adapterSource);
+  writeFileSync(join(projectDir, "Fixture", "FixtureAdapter.gd"), unreachedSource);
+  const goldenDir = join(projectDir, "golden");
+  const replaysDir = join(projectDir, "replays");
+  const result = runCliCommand([
+    "test",
+    "--project",
+    projectDir,
+    "--adapter",
+    "res://Fixture/FixtureAdapter.gd",
+    "--scenarios",
+    "idle-2s",
+    "--golden",
+    goldenDir,
+    "--replays-dir",
+    replaysDir,
+    "--update-golden",
+    "--godot",
+    resolveGodotPath(),
+  ]);
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.equal(result.stderr, "");
+  assert.match(
+    result.stdout,
+    /FAIL idle-2s: condition not reached \(outcome timeout, \d+ ticks\), golden skipped \(\d+ ms\)/,
+  );
+  assert.match(
+    result.stdout,
+    /error: Condition not reached within 100 ms \(outcome timeout, \d+ ticks\)/,
+  );
+  assert.match(result.stdout, /Summary: 0 passed, 1 failed \(1 total, \d+ ms\)/);
+  assert.ok(!existsSync(join(goldenDir, "idle-2s.json")));
+  assert.ok(existsSync(join(replaysDir, "idle-2s.json")));
+});
+
+test("test command updates goldens and checks repeat stability with the addon runtime", { timeout: 240000 }, () => {
+  const goldenDir = tempDir("gap-test-update-golden-");
+  const replaysDir = tempDir("gap-test-update-replays-");
+  const result = runCliCommand([
+    "test",
+    "--project",
+    PACKAGE_ROOT,
+    "--adapter",
+    "res://Fixture/FixtureAdapter.gd",
+    "--runtime",
+    "res://addons/agent_play/agent_play_bridge_main.gd",
+    "--scenarios",
+    "idle-2s",
+    "--golden",
+    goldenDir,
+    "--replays-dir",
+    replaysDir,
+    "--update-golden",
+    "--repeat",
+    "2",
+    "--godot",
+    resolveGodotPath(),
+    "--json",
+  ]);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(result.stderr, "");
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.ok, true);
+  assert.equal(report.total, 1);
+  assert.equal(report.passed, 1);
+  assert.equal(report.failed, 0);
+  assert.equal(report.updateGolden, true);
+  assert.equal(report.repeat, 2);
+  const [entry] = report.results;
+  assert.equal(entry.id, "idle-2s");
+  assert.equal(entry.status, "passed");
+  assert.equal(entry.reached, true);
+  assert.equal(entry.outcome, "condition");
+  assert.equal(entry.ticks, 120);
+  assert.equal(entry.runs, 2);
+  assert.equal(entry.stable, true);
+  assert.equal(entry.golden, "updated");
+  assert.equal(entry.updated, true);
+  assert.equal(entry.matches, true);
+  assert.equal(entry.firstDifference, null);
+  assert.equal(entry.error, null);
+  assert.equal(
+    readFileSync(join(goldenDir, "idle-2s.json"), "utf8"),
+    readFileSync(join(PACKAGE_ROOT, "Fixture", "golden", "idle-2s.json"), "utf8"),
+  );
+  assert.equal(
+    readFileSync(join(replaysDir, "idle-2s.json"), "utf8") + "\n",
+    readFileSync(join(PACKAGE_ROOT, "Fixture", "golden", "idle-2s.json"), "utf8"),
+  );
 });
 
 test("installed addon runtime drives the fixture adapter through MCP", { timeout: 180000 }, async () => {

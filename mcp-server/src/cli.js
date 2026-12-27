@@ -16,6 +16,7 @@ export function usage() {
     "",
     "Usage:",
     "  godot-agent-play [options]                 Run the MCP stdio server",
+    "  godot-agent-play test [options]            Run manifest scenarios and check golden replays",
     "  godot-agent-play config --client <name> [--project <dir>] [--adapter <path> | --bridge-scene <path>]",
     "  godot-agent-play init-adapter <project> [--name <Name>] [--force]",
     "  godot-agent-play install-addon <project> [--force]",
@@ -38,6 +39,25 @@ export function usage() {
     "  --godot-arg <arg>      Extra Godot argument placed before the bridge (repeatable;",
     "                         also --godot-arg=<arg>, e.g. --godot-arg=--fixed-fps --godot-arg=60)",
     "  --verbose              Log bridge traffic to stderr",
+    "",
+    "Test options (run selected manifest scenarios over one bridge and verify golden replays):",
+    "  --project <dir>        Godot project directory (default: current directory)",
+    "  --adapter <res://...>  res:// path of the game adapter script (or AGENT_PLAY_ADAPTER)",
+    "  --runtime <res://...>  Optional with --adapter: project-installed addon launcher",
+    "                         (or AGENT_PLAY_RUNTIME)",
+    "  --bridge-scene <path>  res:// path of an editor-authored bridge scene (or AGENT_PLAY_BRIDGE_SCENE)",
+    "  --godot <path>         Godot 4 executable, standard or .NET (default: GODOT_BIN/GODOT_PATH/GODOT then godot)",
+    "  --godot-arg <arg>      Extra Godot argument placed before the bridge (repeatable)",
+    "  --scenarios <list>     'all' (default) or comma-separated scenario ids, run in that order",
+    "  --golden <dir>         Golden replay directory (default <project>/.agent-play/golden)",
+    "  --update-golden        Write golden replays for scenarios that reach their condition",
+    "  --replays-dir <dir>    Directory for current run replays (or AGENT_PLAY_REPLAYS_DIR;",
+    "                         default <project>/.agent-play/replays)",
+    "  --repeat <n>           Run each scenario n times and require identical replays (1..100, default 1)",
+    "  --json                 Print the result report as JSON to stdout",
+    "  --junit <file>         Write a JUnit XML report to <file>",
+    "  The command exits 0 only when every selected scenario reaches its condition, repeats",
+    "  identically and matches its golden replay (or the golden was updated with --update-golden).",
     "",
     "Config options (prints a copy-paste MCP client config to stdout and the target file to stderr):",
     `  --client <name>        ${CLIENT_NAMES.join(", ")}`,
@@ -124,7 +144,135 @@ export function parseCliArgs(argv, options = {}) {
   if (first === "config") {
     return parseConfigArgs(argv.slice(1), { cwd, env, ...options });
   }
+  if (first === "test") {
+    return parseTestArgs(argv.slice(1), { cwd, env, ...options });
+  }
   return parseServeArgs(argv, { cwd, env, ...options });
+}
+
+function parseTestScenarios(value) {
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    throw new CliError(
+      "Option --scenarios requires 'all' or a comma-separated list of scenario ids.",
+    );
+  }
+  if (trimmed.toLowerCase() === "all") {
+    return "all";
+  }
+  const ids = [];
+  const seen = new Set();
+  for (const part of trimmed.split(",")) {
+    const id = part.trim();
+    if (id === "") {
+      throw new CliError("Option --scenarios contains an empty scenario id.");
+    }
+    if (id.toLowerCase() === "all") {
+      throw new CliError(
+        "Use --scenarios all or a comma-separated list of scenario ids, not both.",
+      );
+    }
+    if (seen.has(id)) {
+      throw new CliError(`Duplicate scenario id '${id}' in --scenarios.`);
+    }
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
+function parseTestArgs(argv, options) {
+  const { cwd, env } = options;
+  let projectDir = cwd;
+  let adapterPath = (env.AGENT_PLAY_ADAPTER ?? "").trim();
+  let runtimePath = (env.AGENT_PLAY_RUNTIME ?? "").trim();
+  let bridgeScene = (env.AGENT_PLAY_BRIDGE_SCENE ?? "").trim();
+  let godotPath = "";
+  let replaysDir = "";
+  let goldenDir = "";
+  let junitPath = "";
+  let scenarios = "all";
+  let updateGolden = false;
+  let json = false;
+  let repeat = 1;
+  const godotArgs = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--help" || arg === "-h") {
+      return { command: "help" };
+    }
+    const nextValue = () => {
+      const value = argv[++i];
+      if (value === undefined || value.length === 0 || value.startsWith("--")) {
+        throw new CliError(`Option ${arg} requires a value.`);
+      }
+      return value;
+    };
+    if (arg === "--project") {
+      projectDir = resolve(cwd, nextValue());
+    } else if (arg === "--adapter") {
+      adapterPath = nextValue().trim();
+    } else if (arg === "--runtime") {
+      runtimePath = nextValue().trim();
+    } else if (arg === "--bridge-scene") {
+      bridgeScene = nextValue().trim();
+    } else if (arg === "--godot") {
+      godotPath = nextValue();
+    } else if (arg === "--godot-arg" || arg.startsWith("--godot-arg=")) {
+      godotArgs.push(readGodotArg(arg, argv, () => ++i));
+    } else if (arg === "--scenarios") {
+      scenarios = parseTestScenarios(nextValue());
+    } else if (arg === "--golden") {
+      goldenDir = resolve(cwd, nextValue());
+    } else if (arg === "--replays-dir") {
+      replaysDir = resolve(cwd, nextValue());
+    } else if (arg === "--junit") {
+      junitPath = resolve(cwd, nextValue());
+    } else if (arg === "--update-golden") {
+      updateGolden = true;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "--repeat") {
+      const value = nextValue();
+      if (!/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 100) {
+        throw new CliError("Option --repeat must be an integer between 1 and 100.");
+      }
+      repeat = Number(value);
+    } else if (arg.startsWith("-")) {
+      throw new CliError(`Unknown test option: ${arg}`);
+    } else {
+      throw new CliError(`Unexpected test argument: ${arg}`);
+    }
+  }
+  const target = resolveBridgeTarget({ adapterPath, runtimePath, bridgeScene });
+  if (!godotPath) {
+    godotPath = resolveGodotPath(options);
+  }
+  const envReplaysDir = (env.AGENT_PLAY_REPLAYS_DIR ?? "").trim();
+  let resolvedReplaysDir;
+  if (replaysDir) {
+    resolvedReplaysDir = replaysDir;
+  } else if (envReplaysDir) {
+    resolvedReplaysDir = resolve(cwd, envReplaysDir);
+  } else {
+    resolvedReplaysDir = resolve(projectDir, ".agent-play", "replays");
+  }
+  return {
+    command: "test",
+    projectDir,
+    godotPath,
+    adapterPath: target.adapterPath,
+    runtimePath: target.runtimePath,
+    bridgeScene: target.bridgeScene,
+    godotArgs,
+    replaysDir: resolvedReplaysDir,
+    goldenDir: goldenDir || resolve(projectDir, ".agent-play", "golden"),
+    scenarios,
+    updateGolden,
+    json,
+    junitPath,
+    repeat,
+  };
 }
 
 function parseInitAdapterArgs(argv, { cwd }) {
