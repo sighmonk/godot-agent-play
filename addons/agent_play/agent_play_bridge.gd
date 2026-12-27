@@ -60,10 +60,9 @@ func _ready() -> void:
 	_harness_script = load(_dir + "/agent_play_harness.gd")
 	var manifest_script = load(_dir + "/agent_play_manifest.gd")
 	_manifest = manifest_script.new()
-	if _is_windows_before_4_3():
+	if not _is_supported_engine():
 		_write_line("{\"ready\":false,\"error\":" + _json.quote(
-			"The GDScript bridge requires Godot 4.3 or newer on Windows: Godot 4.2 cannot read piped "
-			+ "stdin (OS.read_string_from_stdin uses ReadConsoleW). Use Godot 4.3+, or run on Linux/macOS."
+			"The GDScript bridge requires Godot 4.3 or newer (running %s)." % _engine_version()
 		) + "}")
 		get_tree().quit(1)
 		return
@@ -139,13 +138,20 @@ func _is_adapter_node(candidate) -> bool:
 			return false
 	return true
 
-func _is_windows_before_4_3() -> bool:
-	if OS.get_name() != "Windows":
-		return false
-	var info = Engine.get_version_info()
-	return int(info["major"]) == 4 and int(info["minor"]) < 3
+func _is_supported_engine() -> bool:
+	var info: Dictionary = Engine.get_version_info()
+	var major := int(info["major"])
+	if major != 4:
+		return major > 4
+	return int(info["minor"]) >= 3
+
+func _engine_version() -> String:
+	var info: Dictionary = Engine.get_version_info()
+	return str(info.get("string", "unknown version"))
 
 func _read_stdin_loop() -> void:
+	# Godot 4.3 read_string_from_stdin() takes no buffer size; 4.4 adds read_buffer_from_stdin() and the
+	# larger read size.
 	var large_buffer := OS.has_method("read_buffer_from_stdin")
 	var pending := ""
 	while true:

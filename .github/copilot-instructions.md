@@ -8,10 +8,9 @@ Non-negotiables:
 - Workflow is issue -> branch `<type>/<issue>-<slug>` from `main` -> PR with `Closes #<issue>` ->
   green `Build & Test` check -> squash merge. Never push directly to `main`.
 - Verify with the commands in AGENTS.md and report real results; state which checks could not run
-  (for example Godot checks when no Godot executable is available, or the MCP integration tests on
-  Windows with Godot 4.2, which cannot read piped stdin). Keep the supported compatibility matrix
-  in sync (GDScript runtime on Godot 4.2+ standard and .NET; 4.8 primary; Windows stdio bridge
-  needs Godot 4.3+).
+  (for example Godot checks when no Godot executable is available). Keep the supported
+  compatibility matrix in sync (GDScript runtime on Godot 4.3+ standard and .NET; 4.8 primary;
+  engines older than 4.3 are rejected by the bridge).
 - Never edit Godot-owned files (`*.tscn`, `*.tres`, `project.godot`, `*.import`, `.godot/`) by hand.
 - Never commit local MCP/agent artifacts or secrets (`.ai-game-dev/`, `addons/godot_mcp/`, `.mcp/`,
   `.mcp.json`, `.vscode/`, `Directory.Build.props`, `.env`, `.agent-play/`, `bin/`, `obj/`).

@@ -54,8 +54,8 @@ client's `PATH` instead. The server still finds Godot through the standard resol
 `--godot` is included: `GODOT_BIN`/`GODOT_PATH`/`GODOT` in the client's environment, the default
 Windows console path, then `godot` on `PATH`.
 
-Godot 4.2+ works with standard or .NET builds. On Windows use Godot 4.3 or newer for the stdio
-bridge; Godot 4.2 on Windows cannot read piped stdin and the bridge reports a clear startup error.
+Godot 4.3 or newer is required, in standard or .NET builds on Windows, Linux and macOS. Older
+engines are rejected by the bridge with a clear startup error.
 
 | Client | `--client` | Config file | Top-level key |
 | --- | --- | --- | --- |
@@ -347,8 +347,7 @@ node --test mcp-server/test/unit.test.mjs
 GODOT_BIN=godot node --test mcp-server/test/integration.test.mjs
 ```
 
-The integration tests need Godot 4.3+ on Windows (Godot 4.2 cannot read piped stdin there) or any
-Godot 4.2+ on Linux/macOS.
+The integration tests need Godot 4.3 or newer.
 
 ## Agent usage guide
 

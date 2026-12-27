@@ -33,7 +33,7 @@ The runtime has two launch paths from one GDScript source:
 
 | Component | Version |
 | --- | --- |
-| Godot | 4.2 minimum; 4.8 primary. Standard or .NET build (on Windows use the console executable) |
+| Godot | 4.3 minimum; 4.8 primary. Standard or .NET build (on Windows use the console executable) |
 | Node.js | 22 or newer (22 and 24 are tested) |
 
 No .NET SDK is required. Godot is not always on `PATH`. The MCP server resolves it from `GODOT_BIN`,
@@ -41,13 +41,11 @@ No .NET SDK is required. Godot is not always on `PATH`. The MCP server resolves 
 Windows, then `godot`. Set `GODOT_BIN` to the console executable when running Godot checks on
 Windows.
 
-Supported engines are Godot 4.2.x or newer with standard and .NET builds; CI's `Build & Test` job
+Supported engines are Godot 4.3 or newer with standard and .NET builds; CI's `Build & Test` job
 runs Godot 4.8.0 standard with Node 22, and the `Compatibility` matrix runs Godot 4.8.0 standard
-with Node 24, Godot 4.8.0 .NET with Node 22, and Godot 4.2.2 standard with Node 22 and 24.
-**Godot 4.2 on Windows cannot read piped stdin** (`OS.read_string_from_stdin` uses `ReadConsoleW`),
-so the stdio bridge refuses to start there with a clear error; sandbox and runner still work on
-Windows 4.2, while the MCP bridge needs Godot 4.3+ on Windows or Linux/macOS for 4.2. Godot 3.x and
-Godot 4.1 and older are unsupported.
+with Node 24, Godot 4.8.0 .NET with Node 22, and Godot 4.3.0 standard with Node 22 and 24. Godot
+4.2 and older 4.x (including Godot 4.2, which cannot read piped stdin on Windows) and Godot 3.x are
+unsupported; the bridge rejects engines older than 4.3 with a clear `ready:false` error.
 
 ## Verify changes
 
@@ -65,8 +63,7 @@ node --test mcp-server/test/integration.test.mjs
 ```
 
 `mcp-server/test/integration.test.mjs` spawns Godot against the fixture adapter, so it needs a
-working Godot 4.3+ executable on Windows (or Godot 4.2+ on Linux/macOS). On Windows 4.2 it cannot
-run; state that instead of substituting it.
+working Godot 4.3+ executable.
 
 - `FixtureSandbox` must print `[FixtureSandbox] PASS` and exit 0.
 - The runner must print a line starting with `DONE` and exit 0 for each scenario.
@@ -79,7 +76,7 @@ run; state that instead of substituting it.
 - **Determinism.** Simulation and observation code must not use wall-clock time, unseeded randomness
   or frame delta for gameplay rules. Keep JSON canonical (fixed key order, rounded numbers, invariant
   formatting) so replay comparisons stay byte-identical across platforms. Use `agent_play_json.gd`
-  instead of `JSON.stringify`: Godot 4.2 prints whole floats as `1` while 4.8 prints `1.0`.
+  instead of `JSON.stringify`: Godot 4.3 prints whole floats as `1` while 4.8 prints `1.0`.
 - **Runtime loading.** GDScript runtime modules must not `preload("res://addons/...")`; load
   sibling modules from `get_script().resource_path.get_base_dir()` so the same files run from the
   package path (no-addon runtime) and from `res://addons/agent_play/` (addon mode).
@@ -95,7 +92,7 @@ run; state that instead of substituting it.
   `git status` before staging and stage explicit paths instead of `git add -A`.
 - **Dependencies.** `mcp-server` stays dependency-free (Node built-ins and `node:test` only). Do not
   add npm or NuGet dependencies without asking.
-- **Toolchain pins.** Keep Godot 4.8.0 as the primary CI version, Godot 4.2.2 as the minimum
+- **Toolchain pins.** Keep Godot 4.8.0 as the primary CI version, Godot 4.3.0 as the minimum
   compatibility floor and Node 22+; do not upgrade them unasked. The in-engine runtime stays
   GDScript: do not introduce C# or GDExtension/Rust unless profiling shows a real bottleneck and an
   issue asks for it.

@@ -19,7 +19,7 @@ them privately.
 
 | Component | Version |
 | --- | --- |
-| Godot | 4.2 minimum; 4.8 primary. Standard or .NET build (on Windows use the console executable) |
+| Godot | 4.3 minimum; 4.8 primary. Standard or .NET build (on Windows use the console executable) |
 | Node.js | 22 or newer (22 and 24 are tested) |
 
 No .NET SDK is required: the in-engine runtime is GDScript. Godot is not always on `PATH`. The MCP
@@ -27,9 +27,8 @@ server resolves it from `GODOT_BIN`, `GODOT_PATH`, `GODOT`, then
 `C:\Godot\4.8.0mono\Godot_v4.8-stable_mono_win64_console.exe` on Windows, then `godot`. Set
 `GODOT_BIN` to the console executable when running Godot checks on Windows.
 
-**Godot 4.2 on Windows** cannot read piped stdin (`OS.read_string_from_stdin` uses `ReadConsoleW`),
-so the stdio bridge refuses to start there with a clear error. Sandbox and runner still work;
-use Godot 4.3+ on Windows for the MCP bridge and integration tests, or Linux/macOS for 4.2.
+Godot 4.2 and older are below the supported floor: the stdio bridge needs piped stdin, which
+Godot 4.2 cannot read on Windows, and the bridge rejects engines older than 4.3 with a clear error.
 
 ## Setup and verification
 
@@ -48,15 +47,15 @@ node --test mcp-server/test/integration.test.mjs
 - `FixtureSandbox` must print `[FixtureSandbox] PASS` and exit 0.
 - The runner must print a line starting with `DONE` and exit 0 for each scenario.
 - `mcp-server/test/integration.test.mjs` spawns Godot against the fixture adapter and needs Godot
-  4.3+ on Windows (or Godot 4.2+ on Linux/macOS).
-- If Godot is unavailable (or is 4.2 on Windows for the integration tests), say which checks you
-  could not run and why in the pull request instead of substituting them.
+  4.3+.
+- If Godot is unavailable, say which checks you could not run and why in the pull request instead
+  of substituting them.
 
 CI (`.github/workflows/ci.yml`) runs all of the above in the required `Build & Test` job (Godot
 4.8.0 standard, Node 22) and repeats them in the `Compatibility` matrix: Godot 4.8.0 standard with
-Node 24, Godot 4.8.0 .NET with Node 22, and Godot 4.2.2 standard with Node 22 and 24. The 4.2.2 jobs
-run on Linux where piped stdin works. Godot 4.1 and older, and Godot 3.x, are unsupported; see the
-compatibility table in [README.md](README.md#compatibility).
+Node 24, Godot 4.8.0 .NET with Node 22, and Godot 4.3.0 standard with Node 22 and 24. Godot 4.2 and
+older, and Godot 3.x, are unsupported; see the compatibility table in
+[README.md](README.md#compatibility).
 
 ## Project layout
 
@@ -110,7 +109,7 @@ allowed and the head branch is deleted on merge.
   if you cannot open the editor, describe the exact editor steps in the PR.
 - **Dependencies.** `mcp-server` stays dependency-free (Node built-ins and `node:test` only). Ask in
   an issue before adding npm packages.
-- **Toolchain pins.** Keep Godot 4.8.0 as the primary CI version, Godot 4.2.2 as the minimum floor
+- **Toolchain pins.** Keep Godot 4.8.0 as the primary CI version, Godot 4.3.0 as the minimum floor
   and Node 22+ unless the issue explicitly asks to change them.
 - **GDScript style.** Follow `.editorconfig`: tabs, `snake_case`, `_camelCase` private fields,
   explicit types when inference would produce `Variant`.
