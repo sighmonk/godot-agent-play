@@ -14,6 +14,7 @@ const ATTACK_COOLDOWN_TICKS := 10
 const ATTACK_RANGE := 1.2
 const DEFAULT_STOP_DISTANCE := 0.5
 const MAX_STOP_DISTANCE := 10.0
+const LENGTH_EPSILON := 0.000002
 const STATE_RUNNING := "Running"
 const STATE_PAUSED := "Paused"
 const ENEMY_OFFSETS := [-0.75, 0.75, -0.5, 0.5, -0.25, 0.25, 0.0]
@@ -159,7 +160,9 @@ func normalize_action(action_json: String) -> Dictionary:
 			_:
 				return {"ok": false, "error": "Unknown action field '%s'." % property_name}
 	var length_squared := (move_x * move_x) + (move_z * move_z)
-	if length_squared > 1.0:
+	# Six-decimal quantization can lift a normalized vector slightly past unit length; ignore that
+	# rounding noise so re-normalizing an already normalized action is a no-op.
+	if length_squared > 1.0 + LENGTH_EPSILON:
 		var scale := 1.0 / sqrt(length_squared)
 		move_x *= scale
 		move_z *= scale

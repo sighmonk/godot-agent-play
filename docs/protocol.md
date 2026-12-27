@@ -164,6 +164,38 @@ and policy option schemas, and `observe` reports the observation schema version.
 unknown tool arguments and invalid argument types before sending a bridge command; adapter-specific
 action/option validation happens in the adapter and comes back as a tool error.
 
+## Error surfaces
+
+Every boundary returns a structured response instead of throwing or closing the transport.
+
+| Boundary | Failure | Response |
+| --- | --- | --- |
+| Bridge line protocol | Invalid JSON or non-object request | `{"id":null,"ok":false,"error":"..."}` |
+| Bridge line protocol | Missing/invalid `cmd`, unknown command, invalid fields/types/ranges, invalid action or condition, invalid replay | `{"id":<request id>,"ok":false,"error":"<message>"}` |
+| Bridge startup | Missing/invalid adapter, invalid manifest, unsupported engine (< 4.3) | `{"ready":false,"error":"<message>"}` and exit code `1` |
+| MCP JSON-RPC | Malformed JSON line | Error `-32700` (`Parse error`) with `id: null` |
+| MCP JSON-RPC | Non-object message, missing/non-string `method`, invalid request object | Error `-32600` (`Invalid Request`), echoing the request `id` when present and otherwise `null` |
+| MCP JSON-RPC | Unknown method | Error `-32601` (`Method not found`) |
+| MCP JSON-RPC | `tools/call` with missing/invalid `params` or `name` | Error `-32602` |
+| MCP JSON-RPC | Internal failure outside a tool handler (for example `tools/list` when the bridge fails to start, crashes or returns an invalid manifest) | Error `-32603` |
+| MCP tool call (`tools/call`) | Unknown tool, unknown/missing/mistyped arguments, invalid replay name/path, missing/invalid replay file, adapter validation error, bridge `ok:false`, bridge crash/timeout | JSON-RPC result with `isError: true` and one text content item; `structuredContent` is omitted |
+
+Bridge validation failures leave the connection and any active run intact: invalid `step`,
+`run_until`, `reset` or `replay_verify` requests do not advance or stop the current run (replay
+inputs are normalized before a run is stopped). Malformed or non-object lines get a response and do
+not end the process; blank lines are ignored. Non-protocol stdout lines from the game stay ignored
+for framing. On stdin EOF the bridge stops the active run, finishes any in-flight command response
+and exits with code `0`.
+
+The MCP server serializes tool calls and bridge commands. If a bridge command times out, every
+pending request is rejected and the bridge process is killed; a subsequent request starts a fresh
+bridge. If the bridge process exits unexpectedly, pending requests reject with the exit code and
+signal (plus the recent output tail), and the next request respawns it. Malformed `@agent-play ` lines
+from the bridge or game are remembered for error context and never crash the server; a stale
+process exit from before a restart cannot disturb the replacement process. A tool error is distinct
+from an internal error: only failures that prevent a tool result from being formed (such as
+`tools/list` failing to load the manifest) use JSON-RPC error objects.
+
 ## Condition language
 
 Used by `run_until`, scenario validation and `agent_play_condition.gd`.
@@ -181,9 +213,11 @@ comparison  := metric operator value
 - Metric names and keywords are case-insensitive; metric names must be identifiers from the
   manifest (`and` and `or` are reserved).
 - `and` binds tighter than `or`; nesting is limited to 32 levels.
-- Parsing errors return a message with a 1-based position (`Invalid condition: ...` in
-  `run_until`). Evaluating a condition when the observation lacks a declared metric sets an error
-  and `run_until` fails with `Condition evaluation failed: ...` instead of treating it as false.
+- Parsing errors return a message with a position (`Invalid condition: ...` in `run_until`) and clear
+  the parsed tree, so a condition that failed to parse always evaluates false. Evaluating a condition
+  when the observation lacks a declared metric, or supplies a non-number/non-finite value for a
+  numeric metric or a non-string value for a text metric, sets an error and `run_until` fails with
+  `Condition evaluation failed: ...` instead of treating it as false.
 
 ## Replay format
 
@@ -263,6 +297,8 @@ Compatibility and validation rules:
   metadata keys are emitted in the order `adapter`, `protocolVersion`, `observationSchemaVersion`,
   `manifestHash`, `godotVersion` (omitted when absent). Missing `ticks` or `ticks` differing from
   `inputs.length` is rejected.
+- Non-finite numbers in the envelope or its entries (for example an overflowing `1e999` exponent)
+  and non-object inputs/observations are rejected rather than canonicalized.
 - Replay input entries are normalized through the adapter before any active run is stopped, so an
   invalid replay leaves the current run intact; metadata mismatches are also detected before the
   active run is touched.

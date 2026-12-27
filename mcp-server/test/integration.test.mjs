@@ -165,9 +165,11 @@ function startBridgeProcess(command, commandArgs, cwd, options = {}) {
   let stderr = "";
   let exited = null;
   const messages = [];
+  const logLines = [];
+  const protocolErrors = [];
   const waiters = [];
   const exitPromise = new Promise((resolve) => {
-    child.once("exit", (code, signal) => {
+    child.once("close", (code, signal) => {
       exited = { code, signal };
       for (const waiter of waiters.splice(0)) {
         clearTimeout(waiter.timer);
@@ -192,18 +194,24 @@ function startBridgeProcess(command, commandArgs, cwd, options = {}) {
       }
       const line = buffer.slice(0, newline).trim();
       buffer = buffer.slice(newline + 1);
+      if (!line) {
+        continue;
+      }
       if (!line.startsWith("@agent-play ")) {
+        logLines.push(line);
         continue;
       }
       let message;
       try {
         message = JSON.parse(line.slice("@agent-play ".length));
-      } catch {
+      } catch (error) {
+        protocolErrors.push({ line, error: String(error) });
         continue;
       }
       messages.push(message);
+      const messageIndex = messages.length - 1;
       for (const waiter of [...waiters]) {
-        if (waiter.predicate(message)) {
+        if (messageIndex >= waiter.fromIndex && waiter.predicate(message)) {
           waiters.splice(waiters.indexOf(waiter), 1);
           clearTimeout(waiter.timer);
           waiter.resolve(message);
@@ -212,10 +220,11 @@ function startBridgeProcess(command, commandArgs, cwd, options = {}) {
     }
   });
 
-  function waitFor(predicate, timeoutMs = 30000) {
-    const existing = messages.find(predicate);
-    if (existing) {
-      return Promise.resolve(existing);
+  function waitFor(predicate, timeoutMs = 30000, fromIndex = 0) {
+    for (let index = fromIndex; index < messages.length; index += 1) {
+      if (predicate(messages[index])) {
+        return Promise.resolve(messages[index]);
+      }
     }
     if (exited) {
       return Promise.reject(
@@ -223,7 +232,7 @@ function startBridgeProcess(command, commandArgs, cwd, options = {}) {
       );
     }
     return new Promise((resolve, reject) => {
-      const waiter = { predicate, resolve, reject, timer: null };
+      const waiter = { predicate, resolve, reject, timer: null, fromIndex };
       waiter.timer = setTimeout(() => {
         waiters.splice(waiters.indexOf(waiter), 1);
         reject(new Error(`Timed out waiting for bridge message. stderr: ${stderr.trim()}`));
@@ -233,8 +242,16 @@ function startBridgeProcess(command, commandArgs, cwd, options = {}) {
     });
   }
 
+  function writeRaw(text) {
+    child.stdin.write(text);
+  }
+
+  function sendRawLine(line) {
+    writeRaw(`${line}\n`);
+  }
+
   function send(message) {
-    child.stdin.write(`${JSON.stringify(message)}\n`);
+    sendRawLine(JSON.stringify(message));
   }
 
   async function close() {
@@ -248,7 +265,18 @@ function startBridgeProcess(command, commandArgs, cwd, options = {}) {
     return result;
   }
 
-  return { send, waitFor, close, stderr: () => stderr };
+  return {
+    send,
+    sendRawLine,
+    writeRaw,
+    waitFor,
+    close,
+    messageCount: () => messages.length,
+    messages: () => messages,
+    logLines: () => logLines,
+    protocolErrors: () => protocolErrors,
+    stderr: () => stderr,
+  };
 }
 
 async function callTool(client, name, args = {}) {
@@ -1480,6 +1508,571 @@ test("installed addon runtime drives the fixture adapter through MCP", { timeout
     assert.equal(client.stderr(), "");
   } finally {
     await client.close();
+  }
+});
+
+function startFixtureBridge() {
+  const bridgeMain = join(PACKAGE_ROOT, "addons", "agent_play", "agent_play_bridge_main.gd");
+  return startBridgeProcess(
+    resolveGodotPath(),
+    [
+      "--headless",
+      "--path",
+      PACKAGE_ROOT,
+      "--script",
+      bridgeMain,
+      "--",
+      "--adapter=res://Fixture/FixtureAdapter.gd",
+    ],
+    PACKAGE_ROOT,
+  );
+}
+
+test("bridge rejects malformed commands with structured errors", { timeout: 180000 }, async () => {
+  const bridge = startFixtureBridge();
+  try {
+    const ready = await bridge.waitFor((message) => message.ready === true);
+    assert.equal(ready.protocolVersion, PROTOCOL_VERSION);
+    let cursor = bridge.messageCount();
+    async function next(predicate = () => true) {
+      const message = await bridge.waitFor(predicate, 30000, cursor);
+      cursor = bridge.messageCount();
+      return message;
+    }
+    async function raw(line, predicate) {
+      bridge.sendRawLine(line);
+      return await next(predicate);
+    }
+    async function call(id, payload) {
+      bridge.send({ id, ...payload });
+      return await next((message) => message.id === id);
+    }
+    async function expectError(id, payload, pattern) {
+      const response = await call(id, payload);
+      assert.equal(response.ok, false, `expected ok:false for ${JSON.stringify(payload)}`);
+      assert.match(response.error ?? "", pattern);
+      return response;
+    }
+
+    bridge.writeRaw("\n\n");
+    const afterBlankLines = await call(9, { cmd: "manifest" });
+    assert.equal(afterBlankLines.ok, true);
+    assert.equal(afterBlankLines.manifest.name, "fixture");
+
+    for (const malformed of ["{not json", '{"id":1,"cmd":']) {
+      const response = await raw(malformed, (message) => message.id === null);
+      assert.equal(response.ok, false);
+      assert.match(response.error, /^Invalid JSON:/);
+    }
+    for (const nonObject of ["[1,2]", '"text"', "42", "true", "null"]) {
+      const response = await raw(nonObject, (message) => message.id === null);
+      assert.equal(response.ok, false);
+      assert.equal(response.id, null);
+      assert.equal(response.error, "Request must be a JSON object.");
+    }
+    let response = await raw('{"id":"missing-cmd"}');
+    assert.equal(response.id, "missing-cmd");
+    assert.equal(response.ok, false);
+    assert.match(response.error, /^Missing required 'cmd'\./);
+    response = await raw('{"id":2,"cmd":null}');
+    assert.equal(response.id, 2);
+    assert.match(response.error, /^Missing required 'cmd'\./);
+    response = await raw('{"id":3,"cmd":42}');
+    assert.equal(response.id, 3);
+    assert.match(response.error, /^'cmd' must be a string\./);
+    response = await raw('{"id":4,"cmd":"bogus"}');
+    assert.equal(response.id, 4);
+    assert.match(response.error, /^Unknown command 'bogus'\./);
+    response = await raw('{"id":5,"cmd":""}');
+    assert.equal(response.id, 5);
+    assert.match(response.error, /^Unknown command ''\./);
+
+    await expectError(10, { cmd: "observe" }, /No active run; call reset first\./);
+    await expectError(11, { cmd: "step", actions: {} }, /No active run; call reset first\./);
+    await expectError(12, { cmd: "replay" }, /No active run; call reset first\./);
+
+    await expectError(20, { cmd: "reset" }, /^Missing required 'seed'\./);
+    await expectError(21, { cmd: "reset", seed: null }, /^Missing required 'seed'\./);
+    for (const seed of ["1", 1.5, -1, true, [], {}, 9007199254740992]) {
+      await expectError(22, { cmd: "reset", seed }, /'seed' must be a non-negative integer\./);
+    }
+    const reset = await call(23, { cmd: "reset", seed: 7 });
+    assert.equal(reset.ok, true);
+    assert.equal(reset.seed, 7);
+    assert.equal(reset.tick, 0);
+    assert.equal(reset.observation.seed, 7);
+    const initialObserve = await call(24, { cmd: "observe" });
+    assert.equal(initialObserve.ok, true);
+    assert.equal(initialObserve.tick, 0);
+
+    await expectError(30, { cmd: "step" }, /^Missing required 'actions'\./);
+    await expectError(31, { cmd: "step", actions: null }, /^Missing required 'actions'\./);
+    await expectError(32, { cmd: "step", actions: [] }, /'actions' must not be empty\./);
+    await expectError(
+      33,
+      { cmd: "step", actions: Array.from({ length: 1201 }, () => ({})) },
+      /'actions' must contain at most 1200 inputs per step call\./,
+    );
+    for (const actions of ["x", 5, true]) {
+      await expectError(34, { cmd: "step", actions }, /'actions' must be an action object or an array of action objects\./);
+    }
+    for (const actions of [[null], ["x"], [1], [[]]]) {
+      await expectError(35, { cmd: "step", actions }, /action at index 0 must be a JSON object\./);
+    }
+    await expectError(
+      36,
+      { cmd: "step", actions: [{ moveX: "1" }] },
+      /Action field 'moveX' must be a finite number\./,
+    );
+    await expectError(37, { cmd: "step", actions: [{ moveX: 2 }] }, /'moveX' must be between -1 and 1\./);
+    await expectError(38, { cmd: "step", actions: [{ bogus: 1 }] }, /Unknown action field 'bogus'\./);
+    await expectError(39, { cmd: "step", actions: [{ attack: 1 }] }, /Action field 'attack' must be a boolean\./);
+    for (const ticks of [0, 1201]) {
+      await expectError(40, { cmd: "step", actions: { moveX: 0.5 }, ticks }, /'ticks' must be between 1 and 1200\./);
+    }
+    for (const ticks of [1.5, "2", true]) {
+      await expectError(41, { cmd: "step", actions: { moveX: 0.5 }, ticks }, /'ticks' must be an integer\./);
+    }
+    await expectError(
+      42,
+      { cmd: "step", actions: [{}, {}], ticks: 1 },
+      /'ticks' must be omitted or equal to the number of actions\./,
+    );
+    await expectError(43, { cmd: "step", actions: {}, trace: "yes" }, /'trace' must be a boolean\./);
+    const overflowAction = await raw(
+      '{"id":44,"cmd":"step","actions":{"moveX":1e999}}',
+      (message) => message.id === 44,
+    );
+    assert.equal(overflowAction.ok, false);
+    assert.match(overflowAction.error, /must contain only finite numbers\./);
+    const afterStepErrors = await call(45, { cmd: "observe" });
+    assert.equal(afterStepErrors.ok, true);
+    assert.equal(afterStepErrors.tick, 0);
+
+    await expectError(50, { cmd: "run_until" }, /^Missing required 'condition'\./);
+    await expectError(51, { cmd: "run_until", condition: null }, /^Missing required 'condition'\./);
+    await expectError(52, { cmd: "run_until", condition: 5 }, /^'condition' must be a string\./);
+    await expectError(53, { cmd: "run_until", condition: "   " }, /^'condition' must not be empty\./);
+    await expectError(
+      54,
+      { cmd: "run_until", condition: "bogus > 1" },
+      /^Invalid condition: Unknown metric 'bogus' at position \d+\.$/,
+    );
+    await expectError(
+      55,
+      { cmd: "run_until", condition: "(".repeat(33) + "kills >= 1" + ")".repeat(33) },
+      /^Invalid condition: Condition is nested deeper than 32 levels\./,
+    );
+    const hugeNested = "(".repeat(5000) + "kills >= 1" + ")".repeat(5000);
+    const hugeNestedStart = Date.now();
+    await expectError(
+      56,
+      { cmd: "run_until", condition: hugeNested },
+      /^Invalid condition: Condition is nested deeper than 32 levels\./,
+    );
+    assert.ok(Date.now() - hugeNestedStart < 5000, "deep condition rejection stays bounded");
+    await expectError(57, { cmd: "run_until", condition: "kills >= 1", policy: 5 }, /^'policy' must be a string\./);
+    await expectError(
+      58,
+      { cmd: "run_until", condition: "kills >= 1", policy: "bogus" },
+      /Unknown policy 'bogus'\./,
+    );
+    for (const options of [[], "x", 5]) {
+      await expectError(
+        59,
+        { cmd: "run_until", condition: "kills >= 1", options },
+        /^'options' must be a JSON object\./,
+      );
+    }
+    const overflowOptions = await raw(
+      '{"id":60,"cmd":"run_until","condition":"kills >= 1","options":{"stopDistance":1e999}}',
+      (message) => message.id === 60,
+    );
+    assert.equal(overflowOptions.ok, false);
+    assert.match(overflowOptions.error, /'options' must contain only finite numbers\./);
+    await expectError(
+      61,
+      { cmd: "run_until", condition: "kills >= 1", timeoutMs: "100" },
+      /^'timeoutMs' must be an integer\./,
+    );
+    for (const timeoutMs of [99, 60001]) {
+      await expectError(
+        62,
+        { cmd: "run_until", condition: "kills >= 1", timeoutMs },
+        /^'timeoutMs' must be between 100 and 60000\./,
+      );
+    }
+    await expectError(
+      63,
+      { cmd: "run_until", condition: "kills >= 1", trace: "yes" },
+      /^'trace' must be a boolean\./,
+    );
+    const hugeCondition = await expectError(
+      64,
+      { cmd: "run_until", condition: " ".repeat(200000) },
+      /^'condition' must not be empty\./,
+    );
+    assert.ok(hugeCondition.error.length < 100, "large input error message stays small");
+    await expectError(
+      65,
+      { cmd: "run_until", condition: "kills >= 1 or " + " ".repeat(5000) + "bogus > 1" },
+      /Unknown metric 'bogus'/,
+    );
+    const afterRunErrors = await call(66, { cmd: "observe" });
+    assert.equal(afterRunErrors.ok, true);
+    assert.equal(afterRunErrors.tick, 0);
+
+    const step = await call(70, { cmd: "step", actions: { moveZ: 1 }, ticks: 1 });
+    assert.equal(step.ok, true);
+    assert.equal(step.seed, 7);
+    assert.equal(step.tick, 1);
+    assert.equal(step.ticks, 1);
+    assert.equal(step.observation.tick, 1);
+    const activeObserve = await call(71, { cmd: "observe" });
+    assert.equal(activeObserve.ok, true);
+    assert.equal(activeObserve.tick, 1);
+
+    const replayResponse = await call(72, { cmd: "replay" });
+    assert.equal(replayResponse.ok, true);
+    assert.equal(replayResponse.schemaVersion, 2);
+    assert.equal(replayResponse.seed, 7);
+    assert.equal(replayResponse.ticks, 1);
+    const replay = JSON.parse(replayResponse.replay);
+    assert.equal(replay.schemaVersion, 2);
+    assert.equal(replay.metadata.adapter, "fixture");
+    assert.equal(replay.metadata.protocolVersion, 1);
+    assert.equal(replay.metadata.observationSchemaVersion, 1);
+    assert.match(replay.metadata.manifestHash, /^[0-9a-f]{64}$/);
+    assert.ok(typeof replay.metadata.godotVersion === "string" && replay.metadata.godotVersion.length > 0);
+    assert.equal(replay.ticks, 1);
+    assert.equal(replay.inputs.length, 1);
+    assert.equal(replay.observations.length, 2);
+
+    await expectError(80, { cmd: "replay_verify" }, /^Missing required 'replay'\./);
+    await expectError(81, { cmd: "replay_verify", replay: null }, /^Missing required 'replay'\./);
+    await expectError(82, { cmd: "replay_verify", replay: 5 }, /^'replay' must be a string\./);
+    await expectError(83, { cmd: "replay_verify", replay: "" }, /^Invalid replay: Replay is empty\./);
+    await expectError(
+      84,
+      { cmd: "replay_verify", replay: "{not json" },
+      /^Invalid replay: Replay is not valid JSON:/,
+    );
+    await expectError(85, { cmd: "replay_verify", replay: "[]" }, /^Invalid replay: Replay must be a JSON object\./);
+    const replayBase = { schemaVersion: 1, seed: 1, ticks: 0, inputs: [], observations: [{}] };
+    await expectError(
+      86,
+      { cmd: "replay_verify", replay: JSON.stringify({ ...replayBase, schemaVersion: 3 }) },
+      /^Invalid replay: Unsupported replay schemaVersion 3; expected 1 or 2\./,
+    );
+    await expectError(
+      8601,
+      { cmd: "replay_verify", replay: JSON.stringify({ ...replayBase, schemaVersion: 2 }) },
+      /^Invalid replay: Replay schemaVersion 2 requires a 'metadata' object\./,
+    );
+    await expectError(
+      8602,
+      {
+        cmd: "replay_verify",
+        replay: JSON.stringify({ ...replayBase, schemaVersion: 2, metadata: { ...replay.metadata, extra: true } }),
+      },
+      /^Invalid replay: Replay metadata has unknown field 'extra'\./,
+    );
+    await expectError(
+      8603,
+      {
+        cmd: "replay_verify",
+        replay: JSON.stringify({ ...replayBase, schemaVersion: 2, metadata: { adapter: "fixture" } }),
+      },
+      /^Invalid replay: Replay metadata requires a positive integer 'protocolVersion'\./,
+    );
+    await expectError(
+      8604,
+      { cmd: "replay_verify", replay: JSON.stringify({ ...replayBase, schemaVersion: 1, metadata: replay.metadata }) },
+      /^Invalid replay: Replay has unknown field 'metadata'\./,
+    );
+    await expectError(
+      8605,
+      { cmd: "replay_verify", replay: JSON.stringify({ ...replayBase, schemaVersion: 2, metadata: replay.metadata, extra: 1 }) },
+      /^Invalid replay: Replay has unknown field 'extra'\./,
+    );
+    const incompatibleV2 = JSON.parse(JSON.stringify(replay));
+    incompatibleV2.metadata.adapter = "other";
+    await expectError(
+      8606,
+      { cmd: "replay_verify", replay: JSON.stringify(incompatibleV2) },
+      /^Incompatible replay: Replay adapter 'other' does not match the current adapter 'fixture'\.$/,
+    );
+    const incompatibleHash = JSON.parse(JSON.stringify(replay));
+    incompatibleHash.metadata.manifestHash = "0".repeat(64);
+    await expectError(
+      8607,
+      { cmd: "replay_verify", replay: JSON.stringify(incompatibleHash) },
+      /^Incompatible replay: Replay manifestHash '0+'.*adapter manifest changed/,
+    );
+    await expectError(
+      87,
+      { cmd: "replay_verify", replay: JSON.stringify({ ...replayBase, seed: -1 }) },
+      /^Invalid replay: Replay requires a non-negative integer 'seed'\./,
+    );
+    await expectError(
+      88,
+      { cmd: "replay_verify", replay: JSON.stringify({ ...replayBase, observations: [] }) },
+      /^Invalid replay: Replay has 0 inputs and 0 observations; expected 1 observations\./,
+    );
+    await expectError(
+      89,
+      { cmd: "replay_verify", replay: JSON.stringify({ ...replayBase, ticks: 1 }) },
+      /^Invalid replay: Replay 'ticks' must equal the number of inputs\./,
+    );
+    await expectError(
+      90,
+      { cmd: "replay_verify", replay: JSON.stringify({ ...replayBase, observations: [null] }) },
+      /^Invalid replay: Replay observations must be JSON objects\./,
+    );
+    const oversizedReplay = JSON.stringify({
+      schemaVersion: 1,
+      seed: 1,
+      ticks: 7201,
+      inputs: Array.from({ length: 7201 }, () => ({})),
+      observations: Array.from({ length: 7202 }, () => ({})),
+    });
+    await expectError(
+      91,
+      { cmd: "replay_verify", replay: oversizedReplay },
+      /^Invalid replay: Replay has 7201 inputs; at most 7200 are supported\./,
+    );
+    await expectError(
+      92,
+      {
+        cmd: "replay_verify",
+        replay: JSON.stringify({
+          schemaVersion: 1,
+          seed: 7,
+          ticks: 1,
+          inputs: [{ bogus: 1 }],
+          observations: [{}, {}],
+        }),
+      },
+      /^Invalid replay input at tick 0: Unknown action field 'bogus'\.$/,
+    );
+    const hugeReplay = await expectError(
+      93,
+      { cmd: "replay_verify", replay: " ".repeat(200000) },
+      /^Invalid replay: Replay is empty\./,
+    );
+    assert.ok(hugeReplay.error.length < 100, "large replay error message stays small");
+
+    const preservedObserve = await call(94, { cmd: "observe" });
+    assert.equal(preservedObserve.ok, true);
+    assert.equal(preservedObserve.tick, 1);
+    assert.deepEqual(preservedObserve.observation, activeObserve.observation);
+
+    const verified = await call(95, { cmd: "replay_verify", replay: replayResponse.replay });
+    assert.equal(verified.ok, true);
+    assert.equal(verified.matches, true);
+    assert.equal(verified.schemaVersion, 2);
+    assert.deepEqual(verified.metadata, replay.metadata);
+    assert.equal(verified.firstDifference, null);
+    assert.equal(verified.seed, 7);
+    assert.equal(verified.ticks, 1);
+    assert.equal(verified.observations, 2);
+    assert.equal(verified.observation.tick, 1);
+
+    const manifest = await call(96, { cmd: "manifest" });
+    assert.equal(manifest.ok, true);
+    assert.equal(manifest.manifest.name, "fixture");
+    const scenarios = await call(97, { cmd: "scenarios" });
+    assert.equal(scenarios.ok, true);
+    assert.equal(scenarios.scenarios.length, 2);
+    assert.doesNotMatch(bridge.stderr(), /SCRIPT ERROR/);
+  } finally {
+    const exit = await bridge.close();
+    assert.equal(exit.code, 0);
+  }
+});
+
+test("bridge protocol stays parseable while game logs interleave", { timeout: 120000 }, async () => {
+  const projectDir = tempDir("gap-bridge-logs-");
+  writeFileSync(
+    join(projectDir, "project.godot"),
+    ['config_version=5', "", "[application]", "", 'config/name="BridgeLogs"', ""].join("\n"),
+  );
+  writeFileSync(
+    join(projectDir, "FixtureAdapter.gd"),
+    readFileSync(join(PACKAGE_ROOT, "Fixture", "FixtureAdapter.gd"), "utf8"),
+  );
+  writeFileSync(
+    join(projectDir, "LoggingAdapter.gd"),
+    [
+      'extends "res://FixtureAdapter.gd"',
+      "",
+      "func start_run(run_seed: int) -> void:",
+      '\tprint("game log: start_run seed=", run_seed)',
+      '\tprint("game log: brace text {\\"not\\":\\"protocol\\"}")',
+      '\tprint("game log: @agent-play is only a prefix at line start")',
+      "\tsuper.start_run(run_seed)",
+      "",
+      "func normalize_action(action_json: String) -> Dictionary:",
+      '\tprint("game log: normalize_action length=", action_json.length())',
+      "\treturn super.normalize_action(action_json)",
+      "",
+      "func apply_action(normalized_action_json: String) -> void:",
+      '\tprint("game log: apply_action ", normalized_action_json)',
+      "\tsuper.apply_action(normalized_action_json)",
+      "",
+      "func observe(tick: int) -> Dictionary:",
+      '\tprint("game log: observe tick=", tick)',
+      "\treturn super.observe(tick)",
+      "",
+    ].join("\n"),
+  );
+  const bridgeMain = join(PACKAGE_ROOT, "addons", "agent_play", "agent_play_bridge_main.gd");
+  const bridge = startBridgeProcess(
+    resolveGodotPath(),
+    [
+      "--headless",
+      "--path",
+      projectDir,
+      "--script",
+      bridgeMain,
+      "--",
+      "--adapter=res://LoggingAdapter.gd",
+    ],
+    projectDir,
+  );
+  try {
+    const ready = await bridge.waitFor((message) => message.ready === true);
+    assert.equal(ready.protocolVersion, PROTOCOL_VERSION);
+
+    bridge.send({ id: 1, cmd: "manifest" });
+    const manifest = await bridge.waitFor((message) => message.id === 1);
+    assert.equal(manifest.ok, true);
+    assert.equal(manifest.manifest.name, "fixture");
+
+    bridge.send({ id: 2, cmd: "reset", seed: 3 });
+    const reset = await bridge.waitFor((message) => message.id === 2);
+    assert.equal(reset.ok, true);
+    assert.equal(reset.tick, 0);
+
+    bridge.send({ id: 3, cmd: "step", actions: [{ moveX: 0.5, moveZ: 0.5 }, { moveZ: 1 }], trace: true });
+    const step = await bridge.waitFor((message) => message.id === 3);
+    assert.equal(step.ok, true);
+    assert.equal(step.tick, 2);
+    assert.equal(step.observations.length, 2);
+
+    bridge.send({ id: 4, cmd: "observe" });
+    const observe = await bridge.waitFor((message) => message.id === 4);
+    assert.equal(observe.ok, true);
+    assert.equal(observe.tick, 2);
+
+    bridge.send({ id: 5, cmd: "replay" });
+    const replay = await bridge.waitFor((message) => message.id === 5);
+    assert.equal(replay.ok, true);
+    bridge.send({ id: 6, cmd: "replay_verify", replay: replay.replay });
+    const verify = await bridge.waitFor((message) => message.id === 6);
+    assert.equal(verify.ok, true);
+    assert.equal(verify.matches, true);
+
+    assert.deepEqual(bridge.protocolErrors(), []);
+    const logs = bridge.logLines();
+    assert.ok(logs.some((line) => line.startsWith("Godot Engine")), "engine banner is logged");
+    assert.ok(logs.some((line) => line.includes("game log: start_run seed=3")), "start logs interleave");
+    assert.ok(logs.some((line) => line.includes("game log: normalize_action")), "normalize logs interleave");
+    assert.ok(logs.some((line) => line.includes("game log: apply_action")), "apply logs interleave");
+    assert.ok(logs.some((line) => line.includes("game log: observe tick=")), "observe logs interleave");
+    assert.ok(
+      logs.some((line) => line === "game log: @agent-play is only a prefix at line start"),
+      "game logs containing the prefix text away from line start are ignored",
+    );
+    assert.equal(bridge.stderr(), "");
+  } finally {
+    const exit = await bridge.close();
+    assert.equal(exit.code, 0);
+  }
+});
+
+test("bridge exits cleanly on stdin EOF during runs", { timeout: 120000 }, async () => {
+  {
+    const bridge = startFixtureBridge();
+    await bridge.waitFor((message) => message.ready === true);
+    bridge.send({ id: 1, cmd: "reset", seed: 1 });
+    const reset = await bridge.waitFor((message) => message.id === 1);
+    assert.equal(reset.ok, true);
+    const start = Date.now();
+    const exit = await bridge.close();
+    assert.equal(exit.code, 0);
+    assert.ok(Date.now() - start < 5000, "EOF shutdown is prompt");
+  }
+
+  {
+    const bridge = startFixtureBridge();
+    await bridge.waitFor((message) => message.ready === true);
+    bridge.writeRaw('{"id":2,"cmd":"reset","seed":5}');
+    const resetPromise = bridge.waitFor((message) => message.id === 2, 10000);
+    const exitPromise = bridge.close();
+    const reset = await resetPromise;
+    assert.equal(reset.ok, true);
+    assert.equal(reset.seed, 5);
+    const exit = await exitPromise;
+    assert.equal(exit.code, 0);
+  }
+
+  {
+    const bridge = startFixtureBridge();
+    await bridge.waitFor((message) => message.ready === true);
+    bridge.send({ id: 3, cmd: "reset", seed: 1 });
+    const reset = await bridge.waitFor((message) => message.id === 3);
+    assert.equal(reset.ok, true);
+    bridge.send({
+      id: 4,
+      cmd: "run_until",
+      condition: "kills >= 999",
+      policy: "idle",
+      timeoutMs: 400,
+    });
+    const runPromise = bridge.waitFor((message) => message.id === 4, 10000);
+    const exitPromise = bridge.close();
+    const run = await runPromise;
+    assert.equal(run.ok, true);
+    assert.equal(run.reached, false);
+    assert.equal(run.outcome, "timeout");
+    const exit = await exitPromise;
+    assert.equal(exit.code, 0);
+  }
+});
+
+test("MCP server exits cleanly and restarts for a fresh client", { timeout: 120000 }, async () => {
+  for (const run of [1, 2]) {
+    const client = startMcpClient([
+      "--project",
+      PACKAGE_ROOT,
+      "--godot",
+      resolveGodotPath(),
+      "--adapter",
+      "res://Fixture/FixtureAdapter.gd",
+      "--replays-dir",
+      tempDir("gap-restart-replays-"),
+    ]);
+    try {
+      const init = await client.request("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "godot-agent-play-restart-test", version: "0.1.0" },
+      });
+      assert.equal(init.serverInfo.name, SERVER_NAME);
+      client.notify("notifications/initialized");
+      assert.deepEqual(await client.request("ping"), {});
+      const listed = await client.request("tools/list");
+      assert.deepEqual(
+        listed.tools.map((tool) => tool.name),
+        ["reset", "observe", "step", "run_until", "list_scenarios", "save_replay", "load_replay"],
+      );
+      const reset = await okTool(client, "reset", { seed: run });
+      assert.equal(reset.observation.seed, run);
+      assert.equal(client.stderr(), "");
+    } finally {
+      await client.close();
+    }
   }
 });
 
