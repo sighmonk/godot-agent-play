@@ -281,12 +281,38 @@ version stays pinned:
 - **Installer copy:** copy the addon from a pinned release artifact or checked-out release of this
   repository with `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or
   `godot-agent-play install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an
-  existing copy. Commit the resulting `addons/agent_play/` in your game repository or track it
-  through your dependency mechanism. Download and pinned update commands for tagged releases are in
+  existing copy. `install-addon` writes `addons/agent_play/agent_play_install.json` with the package
+  version, `protocolVersion` and SHA-256 checksums/sizes for every installed file; commit that
+  manifest with the addon folder. Update the pin with `update-addon <project>`, which validates the
+  manifest and atomically replaces `addons/agent_play/` with the bundled copy while preserving
+  unrelated folders under `addons/`. Download and pinned update commands for tagged releases are in
   [development.md](development.md#releases-and-versioning).
 - **Submodule/subtree:** add this repository as a git submodule or vendor copy at a pinned
   tag/commit and expose `addons/agent_play` in your project; update the pin deliberately and re-run
   the bridge checks.
+
+`update-addon` works offline against the CLI package you run it from: the target version is that
+package's version (`SERVER_VERSION` / `package.json`), so `--version <x.y.z>` is accepted only when
+it matches the bundled version. To move to a newer release, download and unpack the new release
+artifact and run its `update-addon` (or `install-addon --force`); package-manager/npm publishing is
+tracked in [#9](https://github.com/sighmonk/godot-agent-play/issues/9).
+Use `--check` for a read-only validation report or `--dry-run` to see the planned replacement
+without writing `addons/agent_play/`:
+
+```powershell
+node mcp-server/bin/godot-agent-play.js update-addon C:\path\to\your\game --check
+node mcp-server/bin/godot-agent-play.js update-addon C:\path\to\your\game
+node mcp-server/bin/godot-agent-play.js update-addon C:\path\to\your\game --json
+```
+
+Human output shows the installed pin and validity (version, checksum/layout issues and file count),
+the target version, the action (`up-to-date`, `update-available`, `repair-needed`, `would-update`,
+`would-repair` or `updated`), preserved unrelated addon folders and next verification steps. With
+`--json` the result has `ok`, `command` (`"update-addon"`), `updated`, `action`,
+`installedVersion`, `targetVersion`, `before`, `after`, `preservedAddons` and `nextSteps`; failures
+print `{ "ok": false, "command": "update-addon", "error": "..." }` and exit 1. `--check` exits 1 when
+the installed copy is missing a manifest, corrupt, or not at the target version; `--dry-run` exits 0
+after validating the bundled source.
 
 Do not mix an addon version with an incompatible MCP server protocol version: update both from the
 same repository revision and confirm the bridge handshake reports the expected `protocolVersion`
@@ -318,6 +344,110 @@ The command never creates or edits `*.tscn`, `project.godot`, `.godot/` or any o
 file. The generated adapter parses and answers the bridge handshake with the placeholder manifest
 (`my_game`, `idle` policy, `idle-2s` scenario); replace the TODOs with game rules, keep the manifest
 and observation metrics in sync, then verify scenarios and replays.
+
+### One-command setup with `init`
+
+`init` wraps the same scaffold and writes the starter files an adopter needs in one step:
+
+```powershell
+node mcp-server/bin/godot-agent-play.js init --project C:\path\to\your\game --client copilot
+```
+
+| Path | Contents |
+| --- | --- |
+| `AgentPlay/<Name>.gd` | Adapter template from the scaffold (default `GameAdapter`; use `--name <Name>` to change it) |
+| `AgentPlay/README.md` | Setup checklist, including the exact Godot editor steps for the optional bridge scene |
+| `AgentPlay/mcp-client-config.json` | MCP client snippet for `--client` (default `generic`; `.toml` for `codex`); merge or copy it using [clients.md](clients.md) |
+| `.gitignore` | Adds `.agent-play/` when it is not already ignored |
+
+Without `--force`, `init` refuses to overwrite existing generated files; the `.gitignore` entry is
+only appended when missing and never rewrites other lines. It never creates `*.tscn`,
+`project.godot` or other editor-owned files: the bridge-scene steps are documentation for the Godot
+editor, not generated scenes. Add `--json` for a machine-readable result with `ok`, `command`
+(`"init"`), `adapterPath`, `client`, `files` (each with `path`, `kind` and `action`), `gitIgnore`,
+`clientConfig` (`path`, `format`, `hint`, `text`) and `nextSteps`; failures with `--json` print
+`{ "ok": false, "command": "init", "error": "..." }` and exit 1. Run the CLI from this checkout or a
+pinned release archive (see [development.md](development.md#releases-and-versioning)) until npm
+publishing exists ([#9](https://github.com/sighmonk/godot-agent-play/issues/9)); copy-paste configs
+and client-specific locations are in [clients.md](clients.md).
+
+## Doctor diagnostics
+
+Run `doctor` before wiring an MCP client or after changing the adapter, bridge scene, addon copy or
+Godot installation:
+
+```powershell
+node mcp-server/bin/godot-agent-play.js doctor --project C:\path\to\your\game --adapter res://AgentPlay/GameAdapter.gd
+node mcp-server/bin/godot-agent-play.js doctor --project C:\path\to\your\game --bridge-scene res://AgentPlay/Bridge.tscn --godot C:\Godot\4.8.0mono\Godot_v4.8-stable_mono_win64_console.exe --json
+```
+
+Options mirror the server (`--project`, `--adapter`, `--runtime`, `--bridge-scene`, `--godot`,
+`--replays-dir`, `--godot-arg`, and the `AGENT_PLAY_*` / `GODOT_*` environment defaults) plus
+`--json`. Checks run in order:
+
+- `node`: Node.js major version 22 or newer.
+- `godot`: runs `<godot> --version` and requires Godot 4.3+ (standard or .NET).
+- `project`: `project.godot` exists in the project directory.
+- `adapter` or `bridge-scene`: the adapter script exists, or the bridge scene exists and references
+  `agent_play_bridge.gd`. Missing files report the exact editor or `init` step that fixes them.
+- `runtime` (when `--runtime` is used): the launcher script exists.
+- `addon`: not installed is optional in the default no-addon mode and required with `--runtime`.
+  When present, validates `agent_play_install.json`, layout/checksums and compares the installed
+  version with the bundled `SERVER_VERSION`. The package's own source checkout is accepted without
+  an install manifest.
+- `bridge`: starts the real bridge handshake, validates the manifest with the MCP server
+  (`protocolVersion` 1, schemas, metrics, policies, scenarios) and lists tools, policies and
+  scenarios. If a prerequisite check failed, the handshake is reported as a skipped failure.
+- `replays`: the replay directory exists and is writable, or its nearest existing parent is writable
+  so `save_replay` can create it. The check does not leave files behind.
+- `git-ignore`: warns when the replay directory is inside the project but not ignored by `.gitignore`
+  or `.git/info/exclude`.
+- `export`: warns when `export_presets.cfg` is missing or a preset does not exclude `AgentPlay/*`,
+  `addons/agent_play/*` (when the addon is present) and a bridge scene outside `AgentPlay/`.
+
+Human output prints `[ok]`, `[warn]` or `[fail]` per check, a `Fix:` line for failures and actionable
+warnings, bridge details (`Tools`, `Policies`, `Scenarios`) and a summary. Exit code is 0 when no
+check fails and 1 otherwise; warnings alone exit 0.
+
+With `--json` the command prints only JSON to stdout:
+
+```json
+{
+  "ok": true,
+  "command": "doctor",
+  "version": "0.1.0",
+  "projectDir": "C:\\path\\to\\your\\game",
+  "mode": "adapter",
+  "checks": [
+    { "id": "node", "status": "ok", "message": "Node.js v24.22.3 meets the >= 22 requirement." },
+    { "id": "export", "status": "warn", "message": "No export_presets.cfg found; ...", "fix": "..." }
+  ],
+  "summary": { "ok": 8, "warn": 1, "fail": 0 },
+  "addon": {
+    "present": false,
+    "installedVersion": null,
+    "targetVersion": "0.1.0",
+    "valid": false,
+    "upToDate": false,
+    "optional": true
+  },
+  "bridge": {
+    "ready": true,
+    "protocolVersion": 1,
+    "manifest": { "name": "fixture", "protocolVersion": 1, "observationSchemaVersion": 1 },
+    "tools": ["reset", "observe", "step", "run_until", "list_scenarios", "save_replay", "load_replay"],
+    "policies": ["chase_attack", "idle"],
+    "scenarios": ["idle-2s", "first-kill"]
+  }
+}
+```
+
+Each check has `id`, `status` (`ok`, `warn` or `fail`), `message` and an optional `fix`; `summary`
+counts statuses. On failure `ok` is false, `bridge.ready` is false when the handshake ran and failed,
+and `bridge` is `null` when the handshake was skipped because an earlier check failed. Argument
+errors with `--json` print `{ "ok": false, "command": "doctor", "error": "..." }` and exit 1.
+Client setup after `doctor` passes is covered in [clients.md](clients.md); installing the CLI through
+npm is tracked in [#9](https://github.com/sighmonk/godot-agent-play/issues/9).
 
 ## Authoring the bridge scene (optional addon mode)
 
