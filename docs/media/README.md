@@ -15,7 +15,7 @@ MCP bridge.
 | [`ai-director-demo-chase-after.png`](ai-director-demo-chase-after.png) | Frame at 15 simulated seconds: 4 kills, 20 damage, health 80%, director ratio `0.91 [FLOW]`. |
 | [`godot-logo.svg`](godot-logo.svg) | Godot Engine logo used in the README header; license in [`godot-logo.LICENSE.txt`](godot-logo.LICENSE.txt) (CC BY 4.0). |
 | [`agent-play-icon.png`](agent-play-icon.png) | 256x256 raster copy of the addon icon [`addons/agent_play/icon.svg`](../../addons/agent_play/icon.svg) (dark green field, lime play glyph, violet card and agent spark from the sighmonk brand palette). |
-| [`asset-store-thumbnail.png`](asset-store-thumbnail.png) | 1280x720 (16:9) Godot Asset Store thumbnail: recolored Godot logo, free Lucide icons (`bot`, `sparkles`, `gamepad-2`), the Agent Play wordmark (Bricolage Grotesque and Fraunces italic), the sighmonk lockup and the real fixture MCP flow capture. Credits and licenses are in [asset-store.md](../asset-store.md). |
+| [`asset-store-thumbnail.png`](asset-store-thumbnail.png) | 1280x720 (16:9) Godot Asset Store thumbnail: recolored Godot logo with the Agent Play title set in Noto Sans, four Lucide icon badges (`bot`, `sparkles`, `gamepad-2`, `monitor-play`), the small sighmonk mark top-right and a `v0.1.0` ribbon bottom-right. Credits and licenses are in [asset-store.md](../asset-store.md). |
 
 `docs/media/.gdignore` keeps Godot from importing this folder in the repository project.
 
