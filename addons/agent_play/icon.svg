@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Godot Agent Play</title>
+  <rect x="4" y="4" width="120" height="120" rx="24" fill="#1B2A1E" stroke="#404F44" stroke-width="2"/>
+  <rect x="22" y="22" width="84" height="84" rx="22" fill="#8E4BE0"/>
+  <path d="M50 42 L88 64 L50 86 Z" fill="#B3D93B" stroke="#B3D93B" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M92 25 L95.5 32.5 L103 36 L95.5 39.5 L92 47 L88.5 39.5 L81 36 L88.5 32.5 Z" fill="#1B2A1E"/>
+</svg>

@@ -14,6 +14,9 @@ MCP bridge.
 | [`ai-director-demo-chase-before.png`](ai-director-demo-chase-before.png) | Frame at 8.2 simulated seconds: 0 kills, 0 damage, full health. |
 | [`ai-director-demo-chase-after.png`](ai-director-demo-chase-after.png) | Frame at 15 simulated seconds: 4 kills, 20 damage, health 80%, director ratio `0.91 [FLOW]`. |
 | [`godot-logo.svg`](godot-logo.svg) | Godot Engine logo used in the README header; license in [`godot-logo.LICENSE.txt`](godot-logo.LICENSE.txt) (CC BY 4.0). |
+| [`agent-play-icon.png`](agent-play-icon.png) | 256x256 raster copy of the addon icon [`addons/agent_play/icon.svg`](../../addons/agent_play/icon.svg) (dark green field, lime play glyph, violet card and agent spark from the sighmonk brand palette). |
+
+`docs/media/.gdignore` keeps Godot from importing this folder in the repository project.
 
 ## Fixture MCP flow (headless)
 
