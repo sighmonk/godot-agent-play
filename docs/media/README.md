@@ -7,12 +7,13 @@ MCP bridge.
 
 | Asset | What it shows |
 | --- | --- |
-| [`agent-play-fixture-flow.gif`](agent-play-fixture-flow.gif) / [`agent-play-fixture-flow.png`](agent-play-fixture-flow.png) | Terminal flow of `node mcp-server/examples/demo-flow.mjs`: connect, `tools/list`, `list_scenarios`, `reset`, `observe`, `run_until first-kill`, `save_replay` and `load_replay` with `matches=true`. |
-| [`mcp-tools.png`](mcp-tools.png) | The seven MCP tools and their manifest-generated descriptions from a live `tools/list` response. |
+| [`agent-play-fixture-flow.gif`](agent-play-fixture-flow.gif) | 1200x328 terminal flow of `node mcp-server/examples/demo-flow.mjs`: connect, `tools/list`, `list_scenarios`, `reset`, `observe`, `run_until first-kill`, `save_replay` and `load_replay` with `matches=true`. |
+| [`agent-play-fixture-flow.png`](agent-play-fixture-flow.png) | 1280x720 Godot Asset Store still: the final GIF frame framed on the dark green brand backdrop. |
+| [`mcp-tools.png`](mcp-tools.png) | 1280x966 Godot Asset Store screenshot: the seven MCP tools and their manifest-generated descriptions from a live `tools/list` response, framed on the brand backdrop. |
 | [`ai-director-demo-chase.gif`](ai-director-demo-chase.gif) | 8-second gameplay clip from the `chase-15s` scenario in the open-source [`ai-director-demo`](https://github.com/sighmonk/ai-director-demo) consumer. |
 | [`ai-director-demo-chase.mp4`](ai-director-demo-chase.mp4) | Full-quality 940x648, 60 fps version of the same clip. |
-| [`ai-director-demo-chase-before.png`](ai-director-demo-chase-before.png) | Frame at 8.2 simulated seconds: 0 kills, 0 damage, full health. |
-| [`ai-director-demo-chase-after.png`](ai-director-demo-chase-after.png) | Frame at 15 simulated seconds: 4 kills, 20 damage, health 80%, director ratio `0.91 [FLOW]`. |
+| [`ai-director-demo-chase-before.png`](ai-director-demo-chase-before.png) | 940x648 archived frame at 8.2 simulated seconds: 0 kills, 0 damage, full health. |
+| [`ai-director-demo-chase-after.png`](ai-director-demo-chase-after.png) | 1280x720 Godot Asset Store frame of the archived capture at 15 simulated seconds: 4 kills, 20 damage, health 80%, director ratio `0.91 [FLOW]`; the 940x648 frame is scaled to 986x680 and framed on the brand backdrop. |
 | [`godot-logo.svg`](godot-logo.svg) | Godot Engine logo used in the README header; license in [`godot-logo.LICENSE.txt`](godot-logo.LICENSE.txt) (CC BY 4.0). |
 | [`agent-play-icon.png`](agent-play-icon.png) | 256x256 raster copy of the addon icon [`addons/agent_play/icon.svg`](../../addons/agent_play/icon.svg) (dark green field, lime play glyph, violet card and agent spark from the sighmonk brand palette). |
 | [`asset-store-thumbnail.png`](asset-store-thumbnail.png) | 1280x720 (16:9) Godot Asset Store thumbnail: recolored Godot logo with the Agent Play title set in Noto Sans, four Lucide icon badges (`bot`, `sparkles`, `gamepad-2`, `monitor-play`), the small sighmonk mark top-right and a `v0.1.0` ribbon bottom-right. Credits and licenses are in [asset-store.md](../asset-store.md). |
@@ -24,7 +25,8 @@ MCP bridge.
 The terminal GIF is a frame-by-frame render of the captured stdout from
 [`mcp-server/examples/demo-flow.mjs`](../../mcp-server/examples/demo-flow.mjs), styled as a terminal
 with Pillow. The command and output are deterministic; the terminal chrome and colors are
-presentation only. The PNG is a still of the final frame.
+presentation only. The PNG is the final frame framed at 1280x720 on the brand backdrop for the
+Godot Asset Store.
 
 ```powershell
 godot --headless --path . --import
@@ -38,8 +40,9 @@ default `.agent-play/replays` directory. The last line of the run is
 `matches=true` and `firstDifference=null`.
 
 `mcp-tools.png` is rendered from the `tools/list` result of the same server and fixture adapter
-(`reset`, `observe`, `step`, `run_until`, `list_scenarios`, `save_replay`, `load_replay`). Run the
-demo command above and inspect `tools/list` from any MCP client to see the same schemas.
+(`reset`, `observe`, `step`, `run_until`, `list_scenarios`, `save_replay`, `load_replay`) and framed
+at 1280x966 on the brand backdrop for the Asset Store. Run the demo command above and inspect
+`tools/list` from any MCP client to see the same schemas.
 
 ## ai-director-demo gameplay (archived Movie Maker capture)
 
@@ -77,8 +80,11 @@ ffmpeg -y -i dedup.mp4 -vf "fps=10,scale=560:-2:flags=lanczos,split[s0][s1];[s0]
 ffmpeg -y -i ai-director-demo-chase.avi -vf "select='eq(n,984)',crop=940:648:0:0" `
   -frames:v 1 -fps_mode passthrough ai-director-demo-chase-before.png
 ffmpeg -y -i ai-director-demo-chase.avi -vf "select='eq(n,1798)',crop=940:648:0:0" `
-  -frames:v 1 -fps_mode passthrough ai-director-demo-chase-after.png
+  -frames:v 1 -fps_mode passthrough <temp>\ai-director-demo-chase-after-raw.png
 ```
+
+The Asset Store `ai-director-demo-chase-after.png` is that 940x648 raw frame scaled to 986x680 and
+framed at 1280x720 on the brand backdrop; the raw frame itself is not committed.
 
 The GIF is 560x386, 10 fps, 8.0 s and 1.8 MB; the MP4 is 940x648, 60 fps, 8.0 s. The simulation
 itself runs headless through the same runner scene and MCP bridge; Movie Maker is used only to

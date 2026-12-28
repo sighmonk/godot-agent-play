@@ -1897,6 +1897,28 @@ test("Asset Store archive contains only the addon package and validates its layo
   );
 });
 
+test("Asset Store media meet the thumbnail and screenshot size requirements", () => {
+  const mediaDir = join(PACKAGE_ROOT, "docs", "media");
+  const pngSize = (name) => {
+    const buffer = readFileSync(join(mediaDir, name));
+    assert.ok(
+      buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+      `${name} must be a PNG`,
+    );
+    return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+  };
+  assert.deepEqual(pngSize("asset-store-thumbnail.png"), { width: 1280, height: 720 });
+  for (const name of [
+    "mcp-tools.png",
+    "agent-play-fixture-flow.png",
+    "ai-director-demo-chase-after.png",
+  ]) {
+    const { width, height } = pngSize(name);
+    assert.ok(width >= 1280, `${name} width ${width} is below the store minimum 1280`);
+    assert.ok(height >= 720, `${name} height ${height} is below the store minimum 720`);
+  }
+});
+
 test("release zip reader rejects unsafe paths and invalid archives", () => {
   const unsafe = createZip([{ name: "godot-agent-play-v0.1.0/../evil", data: Buffer.from("x") }]);
   assert.throws(
