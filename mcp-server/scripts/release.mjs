@@ -3,6 +3,7 @@
 // release notes and smoke-tests the artifact on a temporary Godot project. Uses Node built-ins only.
 import { spawnSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,7 +17,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
-import { ADDON_MANIFEST_FILE, inspectAddonDirectory } from "../src/addon.js";
+import {
+  ADDON_MANIFEST_FILE,
+  inspectAddonDirectory,
+  REQUIRED_ADDON_FILES,
+} from "../src/addon.js";
+import { resolveGodotPath } from "../src/cli.js";
 
 export const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -46,6 +52,9 @@ const REQUIRED_ARCHIVE_FILES = [
   "addons/agent_play/agent_play_harness.gd",
   "addons/agent_play/agent_play_protocol.gd",
   "addons/agent_play/agent_play_runner_main.gd",
+  "addons/agent_play/README.md",
+  "addons/agent_play/LICENSE",
+  "addons/agent_play/icon.svg",
   "mcp-server/bin/godot-agent-play.js",
   "mcp-server/src/addon.js",
   "mcp-server/src/bridge.js",
@@ -93,6 +102,14 @@ const FORBIDDEN_ARCHIVE_BASENAMES = new Set([
   "Directory.Build.props",
   "project.godot",
 ]);
+const ASSET_STORE_PREFIX = "addons/agent_play/";
+const ASSET_STORE_REQUIRED_FILES = [
+  ...REQUIRED_ADDON_FILES,
+  "README.md",
+  "LICENSE",
+  "icon.svg",
+];
+const ASSET_STORE_EXCLUDED_BASENAMES = new Set([".DS_Store", "Thumbs.db", ADDON_MANIFEST_FILE]);
 
 const ZIP_DOS_DATE = (1 << 5) | 1; // 1980-01-01, fixed for reproducible archives.
 const ZIP_DOS_TIME = 0;
@@ -505,10 +522,235 @@ export function packageRelease({ tag, outDir, rootDir = PACKAGE_ROOT } = {}) {
   };
 }
 
+function isAssetStoreExcluded(name) {
+  return (
+    ASSET_STORE_EXCLUDED_BASENAMES.has(name) ||
+    name.endsWith(".import") ||
+    name === ".env" ||
+    name.startsWith(".env.") ||
+    /\.(log|tmp|swp|swo)$/i.test(name) ||
+    name.endsWith("~")
+  );
+}
+
+export function collectAssetStoreFiles(rootDir = PACKAGE_ROOT) {
+  const addonRoot = join(rootDir, "addons", "agent_play");
+  if (!existsSync(addonRoot) || !statSync(addonRoot).isDirectory()) {
+    throw new ReleaseError("Missing addon directory: addons/agent_play");
+  }
+  const files = [];
+  const walk = (dir, prefix) => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((left, right) =>
+      left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+    );
+    for (const entry of entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (EXCLUDED_SEGMENTS.has(entry.name) || entry.name === "dist") {
+          continue;
+        }
+        walk(join(dir, entry.name), rel);
+      } else if (entry.isFile() && !isAssetStoreExcluded(entry.name)) {
+        files.push({ path: rel, absPath: join(dir, entry.name) });
+      }
+    }
+  };
+  walk(addonRoot, "");
+  files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
+  return files;
+}
+
+export function buildAssetStoreZip({ tag, rootDir = PACKAGE_ROOT } = {}) {
+  const info = checkRelease({ tag: tag || undefined, rootDir });
+  const files = collectAssetStoreFiles(rootDir);
+  const present = new Set(files.map((file) => file.path));
+  const missing = ASSET_STORE_REQUIRED_FILES.filter((name) => !present.has(name));
+  if (missing.length > 0) {
+    throw new ReleaseError(
+      `Asset Store archive is missing required addon files: ${missing.join(", ")}.`,
+    );
+  }
+  const licensePath = join(rootDir, "LICENSE");
+  if (!existsSync(licensePath)) {
+    throw new ReleaseError("Missing repository LICENSE file.");
+  }
+  const addonLicense = files.find((file) => file.path === "LICENSE");
+  if (!readFileSync(addonLicense.absPath).equals(readFileSync(licensePath))) {
+    throw new ReleaseError("addons/agent_play/LICENSE must match the repository LICENSE.");
+  }
+  const entries = files.map((file) => ({
+    name: `${ASSET_STORE_PREFIX}${file.path}`,
+    data: readFileSync(file.absPath),
+  }));
+  return { info, entries, zip: createZip(entries) };
+}
+
+export function packageAssetStore({ tag, outDir, rootDir = PACKAGE_ROOT } = {}) {
+  const { info, entries, zip } = buildAssetStoreZip({ tag, rootDir });
+  const archiveName = `godot-agent-play-${info.tag}-asset-store.zip`;
+  const resolvedOut = resolve(outDir ?? "dist");
+  mkdirSync(resolvedOut, { recursive: true });
+  const archivePath = join(resolvedOut, archiveName);
+  writeFileSync(archivePath, zip);
+  return {
+    tag: info.tag,
+    version: info.version,
+    prerelease: info.prerelease,
+    archiveName,
+    archivePath,
+    files: entries.map((entry) => entry.name),
+    bytes: zip.length,
+  };
+}
+
+function validateAssetStoreEntry(relPath) {
+  const parts = relPath.split("/");
+  const base = parts[parts.length - 1];
+  if (
+    relPath === "" ||
+    relPath.startsWith("/") ||
+    relPath.includes("\\") ||
+    relPath.includes("\0") ||
+    parts.some(
+      (part) =>
+        part === "" ||
+        part === "." ||
+        part === ".." ||
+        part.includes(":") ||
+        EXCLUDED_SEGMENTS.has(part),
+    ) ||
+    FORBIDDEN_ARCHIVE_BASENAMES.has(base) ||
+    isAssetStoreExcluded(base)
+  ) {
+    throw new ReleaseError(`Asset Store archive contains an excluded file: ${relPath}`);
+  }
+}
+
+export function validateAssetStoreLayout({ zipBuffer, tag, rootDir = PACKAGE_ROOT } = {}) {
+  const info = checkRelease({ tag: tag || undefined, rootDir });
+  const entries = readZip(zipBuffer);
+  const seen = new Set();
+  for (const entry of entries) {
+    if (!entry.name.startsWith(ASSET_STORE_PREFIX)) {
+      throw new ReleaseError(
+        `Asset Store archive entry is outside ${ASSET_STORE_PREFIX}: ${entry.name}`,
+      );
+    }
+    const relPath = entry.name.slice(ASSET_STORE_PREFIX.length);
+    validateAssetStoreEntry(relPath);
+    if (seen.has(relPath)) {
+      throw new ReleaseError(`Duplicate Asset Store archive entry: ${entry.name}`);
+    }
+    seen.add(relPath);
+  }
+  const actualFiles = [...seen].sort();
+  const expectedFiles = collectAssetStoreFiles(rootDir)
+    .map((file) => file.path)
+    .sort();
+  if (JSON.stringify(actualFiles) !== JSON.stringify(expectedFiles)) {
+    const actualSet = new Set(actualFiles);
+    const expectedSet = new Set(expectedFiles);
+    const missing = expectedFiles.filter((item) => !actualSet.has(item));
+    const extra = actualFiles.filter((item) => !expectedSet.has(item));
+    throw new ReleaseError(
+      "Asset Store archive layout does not match addons/agent_play " +
+        `(missing: ${missing.slice(0, 5).join(", ") || "none"}; ` +
+        `unexpected: ${extra.slice(0, 5).join(", ") || "none"}).`,
+    );
+  }
+  for (const required of ASSET_STORE_REQUIRED_FILES) {
+    if (!seen.has(required)) {
+      throw new ReleaseError(`Asset Store archive is missing required file: ${required}`);
+    }
+  }
+  const licenseEntry = entries.find((entry) => entry.name === `${ASSET_STORE_PREFIX}LICENSE`);
+  if (
+    !licenseEntry ||
+    !licenseEntry.data.equals(readFileSync(join(rootDir, "LICENSE")))
+  ) {
+    throw new ReleaseError("Asset Store archive LICENSE does not match the repository LICENSE.");
+  }
+  return { tag: info.tag, version: info.version, files: entries.map((entry) => entry.name) };
+}
+
+export function smokeTestAssetStore({ tag, artifactPath, godotPath, rootDir = PACKAGE_ROOT } = {}) {
+  const info = checkRelease({ tag: tag || undefined, rootDir });
+  const tempRoot = mkdtempSync(join(tmpdir(), "gap-asset-store-smoke-"));
+  try {
+    let resolvedArtifact = "";
+    if (artifactPath) {
+      resolvedArtifact = resolve(artifactPath);
+      if (!existsSync(resolvedArtifact)) {
+        throw new ReleaseError(`Asset Store archive not found: ${resolvedArtifact}`);
+      }
+    } else {
+      resolvedArtifact = packageAssetStore({
+        tag: info.tag,
+        outDir: join(tempRoot, "dist"),
+        rootDir,
+      }).archivePath;
+    }
+    const zipBuffer = readFileSync(resolvedArtifact);
+    const layout = validateAssetStoreLayout({ zipBuffer, tag: info.tag, rootDir });
+    const extractDir = join(tempRoot, "extracted");
+    extractZip(zipBuffer, extractDir);
+    const projectDir = join(tempRoot, "project");
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(
+      join(projectDir, "project.godot"),
+      'config_version=5\n\n[application]\n\nconfig/name="AgentPlayStoreSmoke"\n',
+    );
+    cpSync(join(extractDir, "addons"), join(projectDir, "addons"), { recursive: true });
+    mkdirSync(join(projectDir, "Fixture"), { recursive: true });
+    cpSync(
+      join(rootDir, "Fixture", "FixtureAdapter.gd"),
+      join(projectDir, "Fixture", "FixtureAdapter.gd"),
+    );
+    const godot = godotPath || resolveGodotPath();
+    const result = spawnSync(
+      godot,
+      [
+        "--headless",
+        "--path",
+        projectDir,
+        "--script",
+        "res://addons/agent_play/agent_play_runner_main.gd",
+        "--",
+        "--adapter=res://Fixture/FixtureAdapter.gd",
+        "--scenario=first-kill",
+      ],
+      { encoding: "utf8", timeout: 120000, windowsHide: true },
+    );
+    if (result.error) {
+      throw new ReleaseError(
+        `Could not launch Godot (${godot}) for the Asset Store smoke test: ${result.error.message}`,
+      );
+    }
+    const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+    const doneLine = output.split(/\r?\n/).find((line) => line.startsWith("DONE ")) ?? "";
+    if (result.status !== 0 || doneLine === "" || !doneLine.includes("reached=true")) {
+      throw new ReleaseError(
+        `Asset Store smoke test failed in Godot (exit ${result.status}):\n${output.trim()}`,
+      );
+    }
+    return {
+      tag: layout.tag,
+      version: layout.version,
+      archivePath: resolvedArtifact,
+      files: layout.files.length,
+      scenario: "first-kill",
+      done: doneLine,
+    };
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
 export function buildReleaseNotes({ tag, rootDir = PACKAGE_ROOT } = {}) {
   const info = checkRelease({ tag: tag || undefined, rootDir });
   const zipName = `godot-agent-play-${info.tag}.zip`;
   const npmName = `godot-agent-play-${info.version}.tgz`;
+  const storeName = `godot-agent-play-${info.tag}-asset-store.zip`;
   return [
     info.changelogSection,
     "",
@@ -516,7 +758,8 @@ export function buildReleaseNotes({ tag, rootDir = PACKAGE_ROOT } = {}) {
     "",
     `- \`${zipName}\` — source archive with \`addons/agent_play/\`, \`mcp-server/\`, \`Fixture/\`, \`docs/\` (Markdown), \`package.json\`, \`README.md\`, \`CHANGELOG.md\` and \`LICENSE\`.`,
     `- \`${npmName}\` — npm package tarball (\`npm install -g ./${npmName}\`).`,
-    "- `SHA256SUMS.txt` — SHA-256 checksums for both archives.",
+    `- \`${storeName}\` — addon-only archive (\`addons/agent_play/\` with \`README.md\`, \`LICENSE\` and \`icon.svg\`) for the Godot Asset Store.`,
+    "- `SHA256SUMS.txt` — SHA-256 checksums for the archives.",
     "",
     "## Pin this release",
     "",
@@ -735,10 +978,14 @@ export function usage() {
     "  node mcp-server/scripts/release.mjs notes [--tag vX.Y.Z] [--out <file>]",
     "  node mcp-server/scripts/release.mjs package [--tag vX.Y.Z] [--out <dir>]",
     "  node mcp-server/scripts/release.mjs smoke [--tag vX.Y.Z] [--artifact <zip>]",
+    "  node mcp-server/scripts/release.mjs asset-store [--tag vX.Y.Z] [--out <dir>] [--artifact <zip>]",
+    "  node mcp-server/scripts/release.mjs asset-store-smoke [--tag vX.Y.Z] [--artifact <zip>] [--godot <path>]",
     "",
     "When --tag is omitted, v<package.json version> is used. `package` writes",
     "godot-agent-play-<tag>.zip to --out (default: dist). `smoke` builds and tests the archive,",
-    "or tests --artifact if provided.",
+    "or tests --artifact if provided. `asset-store` builds the addon-only Godot Asset Store archive",
+    "(or validates --artifact), and `asset-store-smoke` extracts it into a temporary Godot project",
+    "and runs the fixture scenario with Godot.",
     "",
   ].join("\n");
 }
@@ -753,13 +1000,15 @@ export function parseReleaseArgs(argv) {
     notes: new Set(["--tag", "--out"]),
     package: new Set(["--tag", "--out"]),
     smoke: new Set(["--tag", "--artifact"]),
+    "asset-store": new Set(["--tag", "--out", "--artifact"]),
+    "asset-store-smoke": new Set(["--tag", "--artifact", "--godot"]),
   }[command];
   if (!allowed) {
     throw new ReleaseError(
-      `Unknown release command: ${command}. Expected check, notes, package or smoke.`,
+      `Unknown release command: ${command}. Expected check, notes, package, smoke, asset-store or asset-store-smoke.`,
     );
   }
-  const options = { command, tag: "", out: "", artifact: "" };
+  const options = { command, tag: "", out: "", artifact: "", godot: "" };
   for (let index = 1; index < argv.length; index++) {
     const arg = argv[index];
     const equals = arg.indexOf("=");
@@ -783,6 +1032,8 @@ export function parseReleaseArgs(argv) {
       options.tag = value;
     } else if (name === "--out") {
       options.out = value;
+    } else if (name === "--godot") {
+      options.godot = value;
     } else {
       options.artifact = value;
     }
@@ -829,6 +1080,38 @@ function main(argv) {
       });
       process.stdout.write(
         `Built ${result.archivePath} (${result.files.length} files, ${result.bytes} bytes).\n`,
+      );
+    } else if (options.command === "asset-store") {
+      if (options.artifact) {
+        const artifactPath = resolve(options.artifact);
+        if (!existsSync(artifactPath)) {
+          throw new ReleaseError(`Asset Store archive not found: ${artifactPath}`);
+        }
+        const layout = validateAssetStoreLayout({
+          zipBuffer: readFileSync(artifactPath),
+          tag: options.tag || undefined,
+        });
+        process.stdout.write(
+          `Asset Store archive OK: ${artifactPath} (${layout.files.length} files, ` +
+            `version ${layout.version}).\n`,
+        );
+      } else {
+        const result = packageAssetStore({
+          tag: options.tag || undefined,
+          outDir: options.out || "dist",
+        });
+        process.stdout.write(
+          `Built ${result.archivePath} (${result.files.length} files, ${result.bytes} bytes).\n`,
+        );
+      }
+    } else if (options.command === "asset-store-smoke") {
+      const result = smokeTestAssetStore({
+        tag: options.tag || undefined,
+        artifactPath: options.artifact || undefined,
+        godotPath: options.godot || undefined,
+      });
+      process.stdout.write(
+        `Asset Store smoke test passed for ${result.tag}: ${result.files} files, ${result.done}.\n`,
       );
     } else {
       const result = smokeTestRelease({
