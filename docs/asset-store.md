@@ -8,6 +8,9 @@ archive; the Node 22+ MCP server and CLI stay in the GitHub Releases.
 - Publisher: `sighmonk` — <https://store.godotengine.org/publisher/sighmonk/>
 - Addon archive: `godot-agent-play-vX.Y.Z-asset-store.zip`, built by the [Release workflow](../.github/workflows/release.yml)
   and attached to the GitHub Release.
+- Uploads are manual: the store API is read-only for assets and there is no upload CLI yet
+  ([Asset Store CLI tracker](https://github.com/godotengine/godot-asset-store-tracker/issues/15)).
+  Every new version, media change and settings edit is applied by hand on the store management page.
 - No `EditorPlugin`: the runtime is launched by the MCP server, the headless runner or an
   editor-authored bridge scene. There is no `plugin.cfg` and nothing appears in
   **Project Settings → Plugins**. The editor dock was evaluated and deferred in
@@ -78,10 +81,14 @@ Credits: Godot Engine logo © 2017 Andrea Calabró, licensed under CC BY 4.0 (re
 | Store slot | File | Notes |
 | --- | --- | --- |
 | Thumbnail (required, 16:9) | [`docs/media/asset-store-thumbnail.png`](media/asset-store-thumbnail.png) | 1280×720 PNG; recolored Godot logo and large `Agent Play` title set in Noto Sans, four Lucide icon badges (`bot`, `sparkles`, `gamepad-2`, `monitor-play`), small sighmonk mark top-right and `v0.1.0` ribbon bottom-right on the dark green raster-striped field |
-| Screenshot 1 | [`docs/media/mcp-tools.png`](media/mcp-tools.png) | The seven MCP tools and manifest-generated descriptions from a live `tools/list` response |
-| Screenshot 2 | [`docs/media/agent-play-fixture-flow.png`](media/agent-play-fixture-flow.png) | Headless MCP demo: list scenarios, `run_until first-kill`, save and verify the replay byte-for-byte |
-| Screenshot 3 | [`docs/media/ai-director-demo-chase-after.png`](media/ai-director-demo-chase-after.png) | Gameplay frame from the [`ai-director-demo`](https://github.com/sighmonk/ai-director-demo) consumer |
+| Screenshot 1 | [`docs/media/mcp-tools.png`](media/mcp-tools.png) | 1280×966 PNG; the seven MCP tools and manifest-generated descriptions from a live `tools/list` response, framed on the brand backdrop |
+| Screenshot 2 | [`docs/media/agent-play-fixture-flow.png`](media/agent-play-fixture-flow.png) | 1280×720 PNG; headless MCP demo: list scenarios, `run_until first-kill`, save and verify the replay byte-for-byte, framed on the brand backdrop |
+| Screenshot 3 | [`docs/media/ai-director-demo-chase-after.png`](media/ai-director-demo-chase-after.png) | 1280×720 PNG; gameplay frame from the [`ai-director-demo`](https://github.com/sighmonk/ai-director-demo) consumer, scaled and framed on the brand backdrop |
 | Video | — | Optional YouTube link; not required |
+
+The store requires screenshots of at least 1280×720 pixels. The three store screenshots place the
+real capture on the dark green brand field as a rounded card with a hairline border;
+`mcp-tools.png` is 1280×966 so its dense terminal text stays at native size.
 
 ### Version
 
