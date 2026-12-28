@@ -1,5 +1,7 @@
 <p align="center">
-  <img src="docs/media/godot-logo.svg" alt="Godot Engine logo" width="300">
+  <img src="addons/agent_play/icon.svg" alt="Godot Agent Play icon" width="96" valign="middle">
+  &nbsp;&nbsp;
+  <img src="docs/media/godot-logo.svg" alt="Godot Engine logo" width="240" valign="middle">
 </p>
 
 <h1 align="center">Godot Agent Play</h1>
