@@ -70,14 +70,14 @@ Good to know:
 - protocolVersion is 1; Godot 4.8 is the primary tested version and 4.2 or older is rejected at startup.
 - Full documentation: https://github.com/sighmonk/godot-agent-play#documentation
 
-Credits: Godot Engine logo © 2017 Andrea Calabró, licensed under CC BY 4.0 (recolored for the thumbnail); icons from Lucide (ISC); Bricolage Grotesque and Fraunces typefaces (SIL OFL 1.1). This community addon is not affiliated with or endorsed by the Godot Engine project.
+Credits: Godot Engine logo © 2017 Andrea Calabró, licensed under CC BY 4.0 (recolored for the thumbnail); icons from Lucide (ISC); Noto Sans typeface (SIL OFL 1.1). This community addon is not affiliated with or endorsed by the Godot Engine project.
 ```
 
 ### Media
 
 | Store slot | File | Notes |
 | --- | --- | --- |
-| Thumbnail (required, 16:9) | [`docs/media/asset-store-thumbnail.png`](media/asset-store-thumbnail.png) | 1280×720 PNG; Godot logo recolored to the brand palette, free Lucide icons (`bot`, `sparkles`, `gamepad-2`), `Agent Play` wordmark, sighmonk lockup in the corner, real fixture MCP terminal capture |
+| Thumbnail (required, 16:9) | [`docs/media/asset-store-thumbnail.png`](media/asset-store-thumbnail.png) | 1280×720 PNG; recolored Godot logo and large `Agent Play` title set in Noto Sans, four Lucide icon badges (`bot`, `sparkles`, `gamepad-2`, `monitor-play`), small sighmonk mark top-right and `v0.1.0` ribbon bottom-right on the dark green raster-striped field |
 | Screenshot 1 | [`docs/media/mcp-tools.png`](media/mcp-tools.png) | The seven MCP tools and manifest-generated descriptions from a live `tools/list` response |
 | Screenshot 2 | [`docs/media/agent-play-fixture-flow.png`](media/agent-play-fixture-flow.png) | Headless MCP demo: list scenarios, `run_until first-kill`, save and verify the replay byte-for-byte |
 | Screenshot 3 | [`docs/media/ai-director-demo-chase-after.png`](media/ai-director-demo-chase-after.png) | Gameplay frame from the [`ai-director-demo`](https://github.com/sighmonk/ai-director-demo) consumer |
@@ -184,7 +184,7 @@ and MCP server version/protocol matched.
   `docs/media/godot-logo.LICENSE.txt`. The thumbnail recolors the logo to the sighmonk brand palette.
   Godot is a trademark of the Godot Engine contributors; this community addon is not affiliated with
   or endorsed by the Godot Engine project.
-- **Lucide icons** — `bot`, `sparkles` and `gamepad-2` in the store thumbnail, from
+- **Lucide icons** — `bot`, `sparkles`, `gamepad-2` and `monitor-play` in the store thumbnail, from
   [lucide.dev](https://lucide.dev), ISC License, Copyright (c) 2026 Lucide Icons and Contributors:
 
   ```text
@@ -205,10 +205,9 @@ and MCP server version/protocol matched.
   OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
   ```
 
-- **Bricolage Grotesque and Fraunces** — display/italic typefaces in the store thumbnail, licensed
-  under the SIL Open Font License 1.1 (font files from the sighmonk brand source kit).
+- **Noto Sans** — `Agent Play` title and `v0.1.0` ribbon in the store thumbnail, Copyright 2022
+  The Noto Project Authors (<https://github.com/notofonts/latin-greek-cyrillic>), licensed under
+  the [SIL Open Font License 1.1](https://openfontlicense.org).
 - **sighmonk brand mark and palette** — used in the store thumbnail and addon icon.
 - **Addon icon** — `addons/agent_play/icon.svg` and `docs/media/agent-play-icon.png` are original
   artwork contributed under the repository MIT license.
-- The thumbnail also embeds a real capture of `node mcp-server/examples/demo-flow.mjs` (see
-  [media/README.md](media/README.md)).
