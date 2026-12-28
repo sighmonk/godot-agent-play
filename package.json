@@ -36,6 +36,8 @@
     "bench": "node mcp-server/scripts/benchmark.mjs",
     "bench:smoke": "node mcp-server/scripts/benchmark.mjs --smoke",
     "release:check": "node mcp-server/scripts/release.mjs check",
-    "release:smoke": "node mcp-server/scripts/release.mjs smoke"
+    "release:smoke": "node mcp-server/scripts/release.mjs smoke",
+    "release:asset-store": "node mcp-server/scripts/release.mjs asset-store",
+    "release:asset-store:smoke": "node mcp-server/scripts/release.mjs asset-store-smoke"
   }
 }
