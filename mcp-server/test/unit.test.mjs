@@ -74,11 +74,14 @@ import {
   TestRunnerError,
 } from "../src/test-runner.js";
 import {
+  buildAssetStoreZip,
   buildReleaseNotes,
   checkRelease,
+  collectAssetStoreFiles,
   createZip,
   extractChangelogSection,
   extractZip,
+  packageAssetStore,
   packageRelease,
   parseReleaseArgs,
   parseReleaseTag,
@@ -86,6 +89,7 @@ import {
   ReleaseError,
   smokeTestRelease,
   validateArchiveLayout,
+  validateAssetStoreLayout,
   validateRelease,
 } from "../scripts/release.mjs";
 import {
@@ -1053,6 +1057,14 @@ test("package manifest names the CLI and protocol constants stay aligned", () =>
   assert.ok(pkg.files.includes("CHANGELOG.md"));
   assert.equal(pkg.scripts["release:check"], "node mcp-server/scripts/release.mjs check");
   assert.equal(pkg.scripts["release:smoke"], "node mcp-server/scripts/release.mjs smoke");
+  assert.equal(
+    pkg.scripts["release:asset-store"],
+    "node mcp-server/scripts/release.mjs asset-store",
+  );
+  assert.equal(
+    pkg.scripts["release:asset-store:smoke"],
+    "node mcp-server/scripts/release.mjs asset-store-smoke",
+  );
   assert.equal(REPLAY_SCHEMA_VERSION, 2);
   assert.equal(OLDEST_REPLAY_SCHEMA_VERSION, 1);
 });
@@ -1803,6 +1815,88 @@ test("release packaging builds a reproducible zip and smoke-tests install-addon"
   assert.ok(extracted.includes(`${rootPrefix}package.json`));
 });
 
+test("Asset Store archive contains only the addon package and validates its layout", () => {
+  const outDir = tempDir("gap-asset-store-dist-");
+  const first = packageAssetStore({ tag: `v${SERVER_VERSION}`, outDir });
+  const second = packageAssetStore({ tag: `v${SERVER_VERSION}`, outDir });
+  assert.equal(first.archiveName, `godot-agent-play-v${SERVER_VERSION}-asset-store.zip`);
+  assert.equal(first.version, SERVER_VERSION);
+  assert.ok(existsSync(first.archivePath));
+  const zip = readFileSync(first.archivePath);
+  assert.ok(zip.equals(readFileSync(second.archivePath)), "asset store zip should be reproducible");
+  const entries = readZip(zip);
+  const names = entries.map((entry) => entry.name);
+  assert.ok(names.every((name) => name.startsWith("addons/agent_play/")));
+  for (const required of [
+    "README.md",
+    "LICENSE",
+    "icon.svg",
+    "agent_play_bridge_main.gd",
+    "agent_play_bridge_main.gd.uid",
+  ]) {
+    assert.ok(names.includes(`addons/agent_play/${required}`), `missing ${required}`);
+  }
+  assert.ok(!names.some((name) => name.endsWith(".import")));
+  for (const forbidden of [
+    "project.godot",
+    "agent_play_install.json",
+    ".gitignore",
+    ".gitattributes",
+    "mcp-server",
+    "Fixture",
+    "docs",
+  ]) {
+    assert.ok(!names.some((name) => name.includes(forbidden)), `unexpected ${forbidden}`);
+  }
+  const license = entries.find((entry) => entry.name === "addons/agent_play/LICENSE");
+  assert.ok(license.data.equals(readFileSync(join(PACKAGE_ROOT, "LICENSE"))));
+  assert.ok(
+    collectAssetStoreFiles().every((file) => !file.path.endsWith(".import")),
+    "collectAssetStoreFiles must skip Godot import metadata",
+  );
+  const built = buildAssetStoreZip({ tag: `v${SERVER_VERSION}` });
+  assert.ok(built.zip.equals(zip));
+
+  const layout = validateAssetStoreLayout({ zipBuffer: zip, tag: `v${SERVER_VERSION}` });
+  assert.equal(layout.version, SERVER_VERSION);
+  assert.equal(layout.files.length, names.length);
+
+  const outside = createZip([
+    ...entries,
+    { name: "Fixture/FixtureAdapter.gd", data: Buffer.from("x") },
+  ]);
+  assert.throws(
+    () => validateAssetStoreLayout({ zipBuffer: outside, tag: `v${SERVER_VERSION}` }),
+    (error) => error instanceof ReleaseError && /outside addons\/agent_play\//.test(error.message),
+  );
+  const withoutIcon = createZip(
+    entries.filter((entry) => entry.name !== "addons/agent_play/icon.svg"),
+  );
+  assert.throws(
+    () => validateAssetStoreLayout({ zipBuffer: withoutIcon, tag: `v${SERVER_VERSION}` }),
+    (error) => error instanceof ReleaseError,
+  );
+  const badLicense = createZip(
+    entries.map((entry) =>
+      entry.name === "addons/agent_play/LICENSE"
+        ? { name: entry.name, data: Buffer.from("not the license\n") }
+        : entry,
+    ),
+  );
+  assert.throws(
+    () => validateAssetStoreLayout({ zipBuffer: badLicense, tag: `v${SERVER_VERSION}` }),
+    (error) => error instanceof ReleaseError && /LICENSE does not match/.test(error.message),
+  );
+  const withImport = createZip([
+    ...entries,
+    { name: "addons/agent_play/icon.svg.import", data: Buffer.from("x") },
+  ]);
+  assert.throws(
+    () => validateAssetStoreLayout({ zipBuffer: withImport, tag: `v${SERVER_VERSION}` }),
+    (error) => error instanceof ReleaseError && /excluded file/.test(error.message),
+  );
+});
+
 test("release zip reader rejects unsafe paths and invalid archives", () => {
   const unsafe = createZip([{ name: "godot-agent-play-v0.1.0/../evil", data: Buffer.from("x") }]);
   assert.throws(
@@ -1821,6 +1915,7 @@ test("release notes and CLI commands drive the release flow", () => {
   assert.match(notes, /^### Added/m);
   assert.ok(notes.includes(`godot-agent-play-v${SERVER_VERSION}.zip`));
   assert.ok(notes.includes(`godot-agent-play-${SERVER_VERSION}.tgz`));
+  assert.ok(notes.includes(`godot-agent-play-v${SERVER_VERSION}-asset-store.zip`));
   assert.match(notes, /--version/);
   assert.match(notes, /install-addon/);
   assert.match(notes, /docs\/development\.md#releases-and-versioning/);
@@ -1840,6 +1935,25 @@ test("release notes and CLI commands drive the release flow", () => {
   const smoke = runCli(["smoke", "--tag", `v${SERVER_VERSION}`]);
   assert.equal(smoke.status, 0, smoke.stderr);
   assert.match(smoke.stdout, /Release smoke test passed/);
+  const storeOut = tempDir("gap-asset-store-cli-");
+  const storeBuilt = runCli(["asset-store", "--tag", `v${SERVER_VERSION}`, "--out", storeOut]);
+  assert.equal(storeBuilt.status, 0, storeBuilt.stderr);
+  assert.match(storeBuilt.stdout, /Built .*asset-store\.zip/);
+  const storeZip = join(storeOut, `godot-agent-play-v${SERVER_VERSION}-asset-store.zip`);
+  const storeChecked = runCli([
+    "asset-store",
+    "--tag",
+    `v${SERVER_VERSION}`,
+    "--artifact",
+    storeZip,
+  ]);
+  assert.equal(storeChecked.status, 0, storeChecked.stderr);
+  assert.match(storeChecked.stdout, /Asset Store archive OK/);
+  assert.equal(
+    runCli(["asset-store", "--tag", `v${SERVER_VERSION}`, "--artifact", join(storeOut, "missing.zip")])
+      .status,
+    1,
+  );
   assert.match(runCli(["--help"]).stdout, /Usage:/);
   assert.equal(runCli(["bogus"]).status, 1);
   assert.equal(runCli(["check", "--bogus", "x"]).status, 1);
@@ -1855,7 +1969,33 @@ test("release notes and CLI commands drive the release flow", () => {
     tag: "v1.0.0",
     out: "dist",
     artifact: "",
+    godot: "",
   });
+  assert.deepEqual(parseReleaseArgs(["asset-store", "--tag=v1.0.0", "--out=dist"]), {
+    command: "asset-store",
+    tag: "v1.0.0",
+    out: "dist",
+    artifact: "",
+    godot: "",
+  });
+  assert.deepEqual(
+    parseReleaseArgs([
+      "asset-store-smoke",
+      "--tag",
+      "v1.0.0",
+      "--artifact",
+      "a.zip",
+      "--godot",
+      "godot",
+    ]),
+    {
+      command: "asset-store-smoke",
+      tag: "v1.0.0",
+      out: "",
+      artifact: "a.zip",
+      godot: "godot",
+    },
+  );
 });
 
 test("cli parses the test command options and defaults", () => {

@@ -111,6 +111,12 @@ jobs:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: node mcp-server/scripts/release.mjs smoke --tag "$RELEASE_TAG"
 
+      - name: Smoke-test Asset Store addon archive
+        env:
+          GODOT_BIN: godot
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: node mcp-server/scripts/release.mjs asset-store-smoke --tag "$RELEASE_TAG"
+
   package:
     name: Build release artifacts
     needs: verify
@@ -144,6 +150,11 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: node mcp-server/scripts/release.mjs package --tag "$RELEASE_TAG" --out dist
+
+      - name: Build Asset Store addon archive
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: node mcp-server/scripts/release.mjs asset-store --tag "$RELEASE_TAG" --out dist
 
       - name: Build npm tarball
         run: npm pack --pack-destination dist
@@ -210,6 +221,11 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: node mcp-server/scripts/release.mjs smoke --tag "$RELEASE_TAG" --artifact "dist/godot-agent-play-$RELEASE_TAG.zip"
+
+      - name: Validate downloaded Asset Store addon archive
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: node mcp-server/scripts/release.mjs asset-store --tag "$RELEASE_TAG" --artifact "dist/godot-agent-play-$RELEASE_TAG-asset-store.zip"
 
       - name: Generate release notes
         env:

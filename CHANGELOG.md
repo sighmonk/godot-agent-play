@@ -8,15 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 [versioning policy](docs/protocol.md#versioning) and the
 [release process](docs/development.md#releases-and-versioning).
 
-## [Unreleased]
-
-### Added
-
-- `godot-agent-play test` scenario batch runner and golden replay regression check over one bridge
-  with `--scenarios`, `--golden`, `--update-golden`, `--repeat`, JSON and JUnit reports, checked-in
-  fixture goldens and a consumer CI recipe.
-
-## [0.1.0] - 2026-12-27
+## [0.1.0] - 2026-12-28
 
 ### Added
 
@@ -27,14 +19,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   manifest-hash metadata, deterministic replay save/verify and read compatibility for
   `schemaVersion: 1` replays.
 - GDScript adapter contract with scripted policies, condition expressions, scenario manifests and
-  adapter scaffold generation (`init-adapter`).
+  adapter scaffold generation (`init-adapter`, `init`).
 - Dependency-free Node 22+ MCP stdio server exposing `reset`, `observe`, `step`, `run_until`,
   `list_scenarios`, `save_replay` and `load_replay` with tool schemas generated from the adapter
   manifest, plus ready-to-paste client configs (`config`).
+- `godot-agent-play test` scenario batch runner and golden replay regression check over one bridge
+  with `--scenarios`, `--golden`, `--update-golden`, `--repeat`, JSON and JUnit reports, checked-in
+  fixture goldens and a consumer CI recipe.
 - `replay-diff` CLI command comparing two replays and reporting metadata, seed, input and
   JSON-pointer field differences, optionally annotated with the adapter's observation schema.
+- `doctor`, `init` and `update-addon` CLI commands: self-service diagnostics with actionable fixes,
+  starter project files, deterministic install manifests and atomic addon updates.
+- Determinism guardrails: startup audit of the adapter subtree (process modes, time scale, fixed
+  FPS, `_process` gameplay, impure `observe` and paused-state mutation heuristics), strict mode and
+  the `verify-replay --repeat N [--realtime]` stability command.
+- Performance benchmark (`npm run bench`, `bench:smoke`) and hot-path optimizations for step
+  batches, policy loops and 7200-tick replay save/verify with byte-identical replay output.
 - Optional `addons/agent_play/` addon installation (`install-addon`) alongside the default no-addon
-  `--script` runtime.
+  `--script` runtime, with a dedicated addon icon and addon-local README/LICENSE.
+- Godot Asset Store packaging: addon-only `godot-agent-play-vX.Y.Z-asset-store.zip`, listing copy,
+  16:9 store thumbnail and release workflow smoke tests.
 - Headless fixture runner, reference adapter/sandbox and MCP demo flow.
-- Release workflow, source zip and npm tarball release artifacts, version checks and artifact smoke
-  test.
+- Release workflow, source zip, npm tarball, Asset Store addon zip, version checks and artifact
+  smoke tests.
+- Deterministic fuzz/property and protocol boundary tests with parser and validation hardening.

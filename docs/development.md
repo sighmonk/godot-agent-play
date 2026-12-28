@@ -127,13 +127,14 @@ working Godot 4.3+ executable.
 - `mcp-server/test/unit.test.mjs` covers CLI parsing, launch-mode validation, the addon installer,
   GDScript adapter scaffold generation, client config generation, tool schema generation, replay
   envelope parsing, `replay-diff` output, scenario selection and golden replay formatting, strict
-  argument validation, benchmark CLI/threshold formatting, release version checks, zip packaging and
-  the release artifact smoke test.
+  argument validation, benchmark CLI/threshold formatting, release version checks, zip packaging,
+  the release artifact smoke test and the Godot Asset Store addon archive layout.
 - `mcp-server/test/integration.test.mjs` covers the full MCP server <-> Godot bridge flow using the
   fixture adapter in the default no-addon mode, replay metadata compatibility (v1 and v2),
   `replay-diff`, the golden scenario test command (match, mismatch, missing, unreached, update and
-  repeat), an installed addon runtime, generated client configs and the generated GDScript adapter
-  scaffold with the bundled runtime.
+  repeat), an installed addon runtime, the Asset Store addon archive smoke test in a clean Godot
+  project, generated client configs and the generated GDScript adapter scaffold with the bundled
+  runtime.
 - Add focused tests for behaviour the change introduces or fixes (including edge cases) in the
   existing test files (`Fixture/FixtureSandbox.gd`, `mcp-server/test/*.test.mjs`). Do not delete,
   skip or loosen a failing test to get green.
@@ -167,11 +168,14 @@ to bump, and C# files must not be added or edited for a release.
       server, tests and docs together. `observationSchemaVersion` stays adapter-owned.
 - [ ] `README.md`, `docs/clients.md` and this file — only when commands, install paths or supported
       versions change.
-- [ ] Run the verification commands and both release checks:
+- [ ] `docs/asset-store.md` — keep the listing fields, version and changelog notes in sync when a
+      release is published to the Godot Asset Store.
+- [ ] Run the verification commands and the release checks:
 
 ```powershell
 node mcp-server/scripts/release.mjs check --tag v0.1.0
 node mcp-server/scripts/release.mjs smoke --tag v0.1.0
+node mcp-server/scripts/release.mjs asset-store-smoke --tag v0.1.0
 ```
 
 ### Release artifacts
@@ -180,13 +184,24 @@ node mcp-server/scripts/release.mjs smoke --tag v0.1.0
 `dist/godot-agent-play-vX.Y.Z.zip` with one root folder `godot-agent-play-vX.Y.Z/` containing
 `addons/agent_play/`, `mcp-server/`, `Fixture/`, `docs/` (Markdown only), `package.json`, `README.md`,
 `CHANGELOG.md` and `LICENSE`. The release workflow also attaches the npm tarball
-`godot-agent-play-X.Y.Z.tgz` (built with `npm pack`) and `SHA256SUMS.txt`.
+`godot-agent-play-X.Y.Z.tgz` (built with `npm pack`), the addon-only
+`godot-agent-play-vX.Y.Z-asset-store.zip` for the Godot Asset Store and `SHA256SUMS.txt`.
 
 The smoke check extracts the zip into a temporary directory, validates the archive layout and
 required files, runs the extracted CLI with `--version`, then runs `install-addon` against a temporary
 Godot project (including overwrite refusal and `--force` reinstall) and validates the installed
 `agent_play_install.json` manifest against the release version. It needs Node.js only, not Godot. The
 same check runs inside the Node unit tests and in the `Build & Test` CI job.
+
+`node mcp-server/scripts/release.mjs asset-store --tag vX.Y.Z --out dist` builds
+`dist/godot-agent-play-vX.Y.Z-asset-store.zip`, the addon-only archive for the Godot Asset Store.
+Its entries are only `addons/agent_play/` (runtime scripts and `.uid` sidecars, `README.md`,
+`LICENSE` and `icon.svg`), laid out as the store requires; `.import` metadata, tests, `Fixture/`,
+`mcp-server/`, docs and install manifests are excluded. `asset-store-smoke` extracts it into a
+temporary Godot project with the fixture adapter and runs the `first-kill` scenario (requires Godot
+4.3+; pass `--godot <path>` or set `GODOT_BIN`). The Release workflow builds and smoke-tests the
+archive and attaches it to the release; the same smoke runs in the Node integration tests. Listing
+copy, submission steps and credits are in [asset-store.md](asset-store.md).
 
 ### Cutting a release
 
@@ -198,9 +213,9 @@ first release a one-action step:
    leave `tag` empty to use `v<package.json version>` (or enter an explicit `vX.Y.Z`). Set
    `dry_run` to build and smoke-test the artifacts without creating a tag or release.
 2. The workflow validates the tag against `package.json`, `SERVER_VERSION` and `CHANGELOG.md`, runs
-   the Godot and Node checks from CI, builds and smoke-tests the artifacts, creates the tag at
-   `main` HEAD and publishes the GitHub Release with the changelog section as notes and the artifacts
-   attached.
+   the Godot and Node checks from CI, builds and smoke-tests the artifacts (including the Asset Store
+   addon archive), creates the tag at `main` HEAD and publishes the GitHub Release with the changelog
+   section as notes and the artifacts attached.
 3. Alternatively, push a `vX.Y.Z` tag on the release commit; the same workflow runs for `v*.*.*` tag
    pushes and publishes the release for that tag.
 
@@ -236,7 +251,8 @@ Point the MCP client config at the extracted `mcp-server/bin/godot-agent-play.js
 [clients.md](clients.md)). To update, download the new tag into a new folder, point the client at the
 new path and run `update-addon <project>` from that new release (or `install-addon <project> --force`)
 if you installed the addon; projects using the default no-addon runtime need only the client path
-update. Each release also attaches the npm tarball and `SHA256SUMS.txt` for checksum pinning.
+update. Each release also attaches the addon-only `godot-agent-play-vX.Y.Z-asset-store.zip` for the
+Godot Asset Store, the npm tarball and `SHA256SUMS.txt` for checksum pinning.
 
 ## Git workflow and GitHub rules
 

@@ -18,6 +18,7 @@ import { ADDON_MANIFEST_FILE, inspectInstalledAddon } from "../src/addon.js";
 import { PACKAGE_ROOT, resolveGodotPath } from "../src/cli.js";
 import { buildClientConfig, CLI_PATH, CLIENT_NAMES, SERVER_KEY } from "../src/clients.js";
 import { PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION } from "../src/protocol.js";
+import { smokeTestAssetStore } from "../scripts/release.mjs";
 
 const BIN_PATH = fileURLToPath(new URL("../bin/godot-agent-play.js", import.meta.url));
 
@@ -2425,4 +2426,16 @@ test("update-addon replaces the pinned copy atomically and preserves unrelated a
   assert.equal(secondJson.ok, true);
   assert.equal(secondJson.updated, false);
   assert.equal(secondJson.action, "up-to-date");
+});
+
+test("Asset Store addon archive installs in a clean Godot project and runs the fixture scenario", () => {
+  const result = smokeTestAssetStore({
+    tag: `v${SERVER_VERSION}`,
+    godotPath: resolveGodotPath(),
+  });
+  assert.equal(result.tag, `v${SERVER_VERSION}`);
+  assert.equal(result.version, SERVER_VERSION);
+  assert.equal(result.scenario, "first-kill");
+  assert.match(result.done, /^DONE .*reached=true/);
+  assert.ok(result.files > 10);
 });

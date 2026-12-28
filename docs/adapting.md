@@ -369,6 +369,15 @@ The default no-addon runtime always uses the same repository revision as the MCP
 no version skew to manage. If you choose addon mode, pick one distribution method so the addon
 version stays pinned:
 
+- **Godot Asset Store:** install *Agent Play: Test your game!* from the editor's **Asset Store** tab
+  (search for "Agent Play"), or download `godot-agent-play-vX.Y.Z-asset-store.zip` from the
+  [GitHub Release](https://github.com/sighmonk/godot-agent-play/releases) and import it. The store
+  copies the runtime into `res://addons/agent_play/`; there is no `plugin.cfg` and nothing appears in
+  **Project Settings → Plugins**. The addon archive does not include the Node MCP server or CLI:
+  download those from the same release and launch the runtime with
+  `--runtime res://addons/agent_play/agent_play_bridge_main.gd` (or author a bridge scene). Update
+  the addon through the store and keep the MCP server version and protocol matched. Listing fields,
+  archive layout and update steps are in [asset-store.md](asset-store.md).
 - **Installer copy:** copy the addon from a pinned release artifact or checked-out release of this
   repository with `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or
   `godot-agent-play install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an

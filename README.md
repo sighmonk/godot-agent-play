@@ -74,7 +74,11 @@ regression.
 ## Quick start
 
 Requirements: Godot 4.3 or newer (standard or .NET build, 4.8 primary; on Windows use the console
-executable) and Node.js 22 or newer. No .NET SDK or addon installation is required.
+executable) and Node.js 22 or newer. No .NET SDK or addon installation is required. To use the
+GDScript runtime from the editor, install **Agent Play: Test your game!** from the
+[Godot Asset Store](https://store.godotengine.org/asset/sighmonk/agent-play/) (or import the
+addon-only release archive; see [docs/asset-store.md](docs/asset-store.md)) and pair it with the
+Node MCP server from [Releases](https://github.com/sighmonk/godot-agent-play/releases).
 
 ```powershell
 godot --headless --path . --import
@@ -162,8 +166,9 @@ node C:\tools\godot-agent-play-vX.Y.Z\mcp-server\bin\godot-agent-play.js install
 
 To update, unzip the new `vX.Y.Z` release into a new folder, point the client at its
 `mcp-server/bin/godot-agent-play.js` and run `update-addon <project>` (or
-`install-addon <project> --force`) if you installed the addon. Each release also attaches the npm
-tarball and `SHA256SUMS.txt`. See
+`install-addon <project> --force`) if you installed the addon. Each release also attaches the
+addon-only `godot-agent-play-vX.Y.Z-asset-store.zip` for the Godot Asset Store, the npm tarball and
+`SHA256SUMS.txt`. See
 [Releases and versioning](docs/development.md#releases-and-versioning) for the version bump checklist
 and release steps, and [protocol versioning](docs/protocol.md#versioning) for how package SemVer
 relates to `protocolVersion`, replay `schemaVersion` (currently `2`; `1` is still readable) and
@@ -179,6 +184,7 @@ relates to `protocolVersion`, replay `schemaVersion` (currently `2`; `1` is stil
 | Run manifest scenarios and check golden replays in CI | [Scenario regression in CI](docs/adapting.md#scenario-regression-in-ci) |
 | Measure throughput, latency and memory or use fast deterministic pacing | [Performance and benchmarking](docs/adapting.md#performance-and-benchmarking) |
 | Pin, update or cut a tagged release; version bump checklist | [Releases and versioning](docs/development.md#releases-and-versioning) |
+| Install the addon from the Godot Asset Store or prepare a store upload | [docs/asset-store.md](docs/asset-store.md) |
 | See the demo media and how it was captured | [docs/media/README.md](docs/media/README.md) |
 | Report a vulnerability or review the threat model | [SECURITY.md](SECURITY.md), [docs/security.md](docs/security.md) |
 | Contribute, run tests or prepare a change | [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) |
