@@ -253,3 +253,42 @@ jobs:
             --notes-file release-notes.md \
             "${extra_args[@]}" \
             ./dist/*.zip ./dist/*.tgz ./dist/SHA256SUMS.txt
+
+  publish-npm:
+    name: Publish npm package
+    needs: publish
+    if: ${{ needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: release-artifacts
+          path: dist
+
+      - name: Publish npm tarball
+        env:
+          # Fallback when npm trusted publishing (OIDC) is not configured for the package.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          npm --version
+          tarball="$(ls dist/godot-agent-play-*.tgz)"
+          version="$(basename "$tarball" .tgz)"
+          version="${version#godot-agent-play-}"
+          publish_args=(--access public --provenance)
+          if [[ "$version" == *-* ]]; then
+            publish_args+=(--tag next)
+          fi
+          npm publish "$tarball" "${publish_args[@]}"

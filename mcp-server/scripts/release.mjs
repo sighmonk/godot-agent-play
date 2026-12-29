@@ -142,18 +142,110 @@ export function parseReleaseTag(tag) {
   return { tag, version, prerelease: version.includes("-") };
 }
 
-export function readPackageVersion(rootDir = PACKAGE_ROOT) {
+export function readPackageJson(rootDir = PACKAGE_ROOT) {
   const packagePath = join(rootDir, "package.json");
-  let pkg;
   try {
-    pkg = JSON.parse(readFileSync(packagePath, "utf8"));
+    return JSON.parse(readFileSync(packagePath, "utf8"));
   } catch (error) {
     throw new ReleaseError(`Could not read ${packagePath}: ${error.message}`);
   }
+}
+
+export function readPackageVersion(rootDir = PACKAGE_ROOT) {
+  const pkg = readPackageJson(rootDir);
   if (typeof pkg.version !== "string" || !SEMVER_PATTERN.test(pkg.version)) {
     throw new ReleaseError(`package.json version is not valid SemVer: ${String(pkg.version)}`);
   }
   return pkg.version;
+}
+
+const REQUIRED_PACKAGE_FILES = [
+  "addons/agent_play",
+  "mcp-server/bin",
+  "mcp-server/src",
+  "docs/*.md",
+  "README.md",
+  "CHANGELOG.md",
+  "LICENSE",
+];
+const FORBIDDEN_PACKAGE_FILES = [
+  "Fixture",
+  "mcp-server/test",
+  "mcp-server/scripts",
+  "mcp-server/examples",
+  ".godot",
+  "docs/media",
+  "dist",
+  "node_modules",
+];
+
+export function validatePackageMetadata(pkg, { rootDir = PACKAGE_ROOT } = {}) {
+  const issues = [];
+  if (pkg.name !== "godot-agent-play") {
+    issues.push(`name must be "godot-agent-play" (got ${JSON.stringify(pkg.name)})`);
+  }
+  if (pkg.type !== "module") {
+    issues.push(`type must be "module" (got ${JSON.stringify(pkg.type)})`);
+  }
+  if (pkg.license !== "MIT") {
+    issues.push(`license must be "MIT" (got ${JSON.stringify(pkg.license)})`);
+  }
+  if (pkg.repository?.url !== "git+https://github.com/sighmonk/godot-agent-play.git") {
+    issues.push("repository.url must be git+https://github.com/sighmonk/godot-agent-play.git");
+  }
+  if (!/^https:\/\//.test(String(pkg.homepage ?? ""))) {
+    issues.push("homepage must be an https URL");
+  }
+  if (!/^https:\/\//.test(String(pkg.bugs?.url ?? ""))) {
+    issues.push("bugs.url must be an https URL");
+  }
+  if (pkg.engines?.node !== ">=22") {
+    issues.push(`engines.node must be ">=22" (got ${JSON.stringify(pkg.engines?.node)})`);
+  }
+  if (
+    !Array.isArray(pkg.keywords) ||
+    pkg.keywords.length === 0 ||
+    pkg.keywords.some((keyword) => typeof keyword !== "string" || keyword.trim() === "")
+  ) {
+    issues.push("keywords must be a non-empty array of strings");
+  }
+  if (pkg.publishConfig?.access !== "public") {
+    issues.push(
+      `publishConfig.access must be "public" (got ${JSON.stringify(pkg.publishConfig?.access)})`,
+    );
+  }
+  const binPath = pkg.bin?.["godot-agent-play"];
+  if (binPath !== "mcp-server/bin/godot-agent-play.js") {
+    issues.push(`bin["godot-agent-play"] must be "mcp-server/bin/godot-agent-play.js"`);
+  }
+  const files = Array.isArray(pkg.files) ? pkg.files : [];
+  if (!Array.isArray(pkg.files)) {
+    issues.push("files must be an array");
+  }
+  for (const required of REQUIRED_PACKAGE_FILES) {
+    if (!files.includes(required)) {
+      issues.push(`files must include ${required}`);
+    }
+  }
+  for (const entry of files) {
+    const normalized = String(entry).replace(/^\.\//, "");
+    const forbidden = FORBIDDEN_PACKAGE_FILES.some(
+      (part) => normalized === part || normalized.startsWith(`${part}/`),
+    );
+    if (forbidden) {
+      issues.push(`files must not include ${entry}`);
+    }
+  }
+  for (const requiredFile of ["README.md", "LICENSE", ...(binPath ? [binPath] : [])]) {
+    const filePath = join(rootDir, requiredFile);
+    if (!existsSync(filePath) || !statSync(filePath).isFile() || statSync(filePath).size === 0) {
+      issues.push(`${requiredFile} is missing or empty`);
+    }
+  }
+  if (issues.length > 0) {
+    throw new ReleaseError(`package.json is not publish-ready: ${issues.join("; ")}.`);
+  }
+  return pkg;
 }
 
 export function readServerVersion(rootDir = PACKAGE_ROOT) {
@@ -225,6 +317,7 @@ export function validateRelease({ tag, packageVersion, serverVersion, changelog 
 
 export function checkRelease({ tag, rootDir = PACKAGE_ROOT } = {}) {
   const packageVersion = readPackageVersion(rootDir);
+  validatePackageMetadata(readPackageJson(rootDir), { rootDir });
   const serverVersion = readServerVersion(rootDir);
   const changelogPath = join(rootDir, "CHANGELOG.md");
   let changelog;
@@ -757,13 +850,20 @@ export function buildReleaseNotes({ tag, rootDir = PACKAGE_ROOT } = {}) {
     "## Release artifacts",
     "",
     `- \`${zipName}\` — source archive with \`addons/agent_play/\`, \`mcp-server/\`, \`Fixture/\`, \`docs/\` (Markdown), \`package.json\`, \`README.md\`, \`CHANGELOG.md\` and \`LICENSE\`.`,
-    `- \`${npmName}\` — npm package tarball (\`npm install -g ./${npmName}\`).`,
+    `- \`${npmName}\` — npm package tarball (also published as \`godot-agent-play@${info.version}\` on npm; \`npm install -g ./${npmName}\` installs it without the registry).`,
     `- \`${storeName}\` — addon-only archive (\`addons/agent_play/\` with \`README.md\`, \`LICENSE\` and \`icon.svg\`) for the Godot Asset Store.`,
     "- `SHA256SUMS.txt` — SHA-256 checksums for the archives.",
     "",
     "## Pin this release",
     "",
-    "Download the zip, unzip it to a stable folder and point your MCP client at",
+    "Run the published npm package without a global install:",
+    "",
+    "```powershell",
+    `npx -y godot-agent-play@${info.version} --version`,
+    `npx -y godot-agent-play@${info.version} install-addon C:\\path\\to\\your\\game`,
+    "```",
+    "",
+    "Or download the zip, unzip it to a stable folder and point your MCP client at",
     "`<unzipped>/mcp-server/bin/godot-agent-play.js`:",
     "",
     "```powershell",

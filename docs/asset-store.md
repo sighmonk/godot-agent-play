@@ -2,7 +2,8 @@
 
 `godot-agent-play` is published as an addon on the [Godot Asset Store](https://store.godotengine.org/),
 the beta successor of the Asset Library used by Godot 4.8. The store distributes an addon-only
-archive; the Node 22+ MCP server and CLI stay in the GitHub Releases.
+archive; the Node 22+ MCP server and CLI are distributed separately through npm and the GitHub
+Releases.
 
 - Listing URL (after approval): <https://store.godotengine.org/asset/sighmonk/agent-play/>
 - Publisher: `sighmonk` — <https://store.godotengine.org/publisher/sighmonk/>
@@ -64,11 +65,11 @@ What you get:
 Using it:
 1. Install the addon; the files land in res://addons/agent_play/.
 2. Write (or generate with the companion CLI) a GDScript adapter that declares your manifest, actions, observations, metrics and policies.
-3. Run the headless runner with `godot --headless --path <project> --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://AgentPlay/GameAdapter.gd --scenario=idle-2s`, or connect the companion Node 22+ MCP stdio server (reset, observe, step, run_until, list_scenarios, save_replay, load_replay, plus the test, replay-diff, verify-replay and doctor CLI tools) from https://github.com/sighmonk/godot-agent-play/releases with --runtime res://addons/agent_play/agent_play_bridge_main.gd.
+3. Run the headless runner with `godot --headless --path <project> --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://AgentPlay/GameAdapter.gd --scenario=idle-2s`, or connect the companion Node 22+ MCP stdio server (reset, observe, step, run_until, list_scenarios, save_replay, load_replay, plus the test, replay-diff, verify-replay and doctor CLI tools) from npm (npx -y godot-agent-play@X.Y.Z) or https://github.com/sighmonk/godot-agent-play/releases with --runtime res://addons/agent_play/agent_play_bridge_main.gd.
 
 Good to know:
 - There is no EditorPlugin or plugin.cfg; the runtime is headless tooling, not an editor dock.
-- The Node MCP server and CLI are not part of this addon archive; download them from the GitHub Releases page.
+- The Node MCP server and CLI are not part of this addon archive; run them from npm (npx -y godot-agent-play@X.Y.Z) or download them from the GitHub Releases page.
 - Keep addons/agent_play/, AgentPlay/* and .agent-play/ out of exported games.
 - protocolVersion is 1; Godot 4.8 is the primary tested version and 4.2 or older is rejected at startup.
 - Full documentation: https://github.com/sighmonk/godot-agent-play#documentation
@@ -179,10 +180,11 @@ The store copies the files from `addons/agent_play/` into the project. The addon
 - run the headless runner directly with
   `godot --headless --path <project> --script res://addons/agent_play/agent_play_runner_main.gd -- --adapter=res://AgentPlay/MyGameAdapter.gd --scenario=idle-2s`.
 
-The Node MCP server and CLI are not in the addon archive. Download the source release from
-[GitHub Releases](https://github.com/sighmonk/godot-agent-play/releases) for the CLI/MCP server (or
-use the default no-addon runtime, which does not need the addon at all), and keep the addon version
-and MCP server version/protocol matched.
+The Node MCP server and CLI are not in the addon archive. Run the CLI from npm with
+`npx -y godot-agent-play@X.Y.Z` (or download the source release from
+[GitHub Releases](https://github.com/sighmonk/godot-agent-play/releases)), and keep the addon
+version and MCP server version/protocol matched. You can also use the default no-addon runtime,
+which does not need the addon at all.
 
 ## Credits and licenses
 

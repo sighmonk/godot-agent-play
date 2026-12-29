@@ -13,17 +13,32 @@
   "bugs": {
     "url": "https://github.com/sighmonk/godot-agent-play/issues"
   },
+  "keywords": [
+    "godot",
+    "godot4",
+    "mcp",
+    "model-context-protocol",
+    "agent",
+    "ai",
+    "testing",
+    "replay",
+    "determinism",
+    "gamedev"
+  ],
   "engines": {
     "node": ">=22"
   },
   "bin": {
     "godot-agent-play": "mcp-server/bin/godot-agent-play.js"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "files": [
     "addons/agent_play",
     "mcp-server/bin",
     "mcp-server/src",
-    "docs",
+    "docs/*.md",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
