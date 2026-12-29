@@ -85,11 +85,13 @@ import {
   packageRelease,
   parseReleaseArgs,
   parseReleaseTag,
+  readPackageJson,
   readZip,
   ReleaseError,
   smokeTestRelease,
   validateArchiveLayout,
   validateAssetStoreLayout,
+  validatePackageMetadata,
   validateRelease,
 } from "../scripts/release.mjs";
 import {
@@ -113,6 +115,21 @@ function tempDir(prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
+}
+
+function runNpm(args, cwd) {
+  const result = spawnSync(process.platform === "win32" ? "npm.cmd" : "npm", args, {
+    cwd,
+    encoding: "utf8",
+    windowsHide: true,
+    shell: process.platform === "win32",
+  });
+  assert.equal(
+    result.status,
+    0,
+    `npm ${args.join(" ")} failed (${result.status}): ${result.stdout}\n${result.stderr}`,
+  );
+  return result;
 }
 
 test("cli parses server options, env defaults and help", () => {
@@ -1053,8 +1070,17 @@ test("package manifest names the CLI and protocol constants stay aligned", () =>
   assert.match(pkg.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
   assert.equal(pkg.bin["godot-agent-play"], "mcp-server/bin/godot-agent-play.js");
   assert.equal(pkg.type, "module");
+  assert.equal(pkg.publishConfig?.access, "public");
+  assert.equal(pkg.engines?.node, ">=22");
+  assert.ok(Array.isArray(pkg.keywords) && pkg.keywords.includes("godot"));
+  assert.equal(pkg.repository?.url, "git+https://github.com/sighmonk/godot-agent-play.git");
+  assert.match(pkg.homepage, /^https:\/\//);
+  assert.match(pkg.bugs?.url, /^https:\/\//);
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes("addons/agent_play"));
   assert.ok(pkg.files.includes("CHANGELOG.md"));
+  assert.ok(pkg.files.includes("docs/*.md"));
+  assert.ok(!pkg.files.includes("Fixture"));
+  assert.ok(!pkg.files.includes("docs"));
   assert.equal(pkg.scripts["release:check"], "node mcp-server/scripts/release.mjs check");
   assert.equal(pkg.scripts["release:smoke"], "node mcp-server/scripts/release.mjs smoke");
   assert.equal(
@@ -1938,6 +1964,7 @@ test("release notes and CLI commands drive the release flow", () => {
   assert.ok(notes.includes(`godot-agent-play-v${SERVER_VERSION}.zip`));
   assert.ok(notes.includes(`godot-agent-play-${SERVER_VERSION}.tgz`));
   assert.ok(notes.includes(`godot-agent-play-v${SERVER_VERSION}-asset-store.zip`));
+  assert.ok(notes.includes(`npx -y godot-agent-play@${SERVER_VERSION} --version`));
   assert.match(notes, /--version/);
   assert.match(notes, /install-addon/);
   assert.match(notes, /docs\/development\.md#releases-and-versioning/);
@@ -2018,6 +2045,129 @@ test("release notes and CLI commands drive the release flow", () => {
       godot: "godot",
     },
   );
+});
+
+test("package metadata validation rejects incomplete npm publish metadata", () => {
+  const pkg = readPackageJson(PACKAGE_ROOT);
+  assert.equal(validatePackageMetadata(pkg), pkg);
+  const invalid = (mutate, pattern) => {
+    const candidate = structuredClone(pkg);
+    mutate(candidate);
+    assert.throws(
+      () => validatePackageMetadata(candidate),
+      (error) => error instanceof ReleaseError && pattern.test(error.message),
+    );
+  };
+  invalid((p) => delete p.keywords, /keywords/);
+  invalid((p) => (p.publishConfig = { access: "restricted" }), /publishConfig\.access/);
+  invalid((p) => (p.repository = { url: "https://example.com/other.git" }), /repository\.url/);
+  invalid((p) => (p.engines = { node: ">=20" }), /engines\.node/);
+  invalid((p) => (p.bin = { "godot-agent-play": "missing.js" }), /bin\["godot-agent-play"\]/);
+  invalid((p) => p.files.push("Fixture"), /files must not include Fixture/);
+  invalid((p) => (p.files = p.files.filter((entry) => entry !== "docs/*.md")), /docs\/\*\.md/);
+  const emptyDir = tempDir("gap-package-root-");
+  assert.throws(
+    () => validatePackageMetadata(pkg, { rootDir: emptyDir }),
+    (error) =>
+      error instanceof ReleaseError && /README\.md is missing or empty/.test(error.message),
+  );
+});
+
+test("npm tarball ships only runtime files and installs a working CLI", () => {
+  const packDir = tempDir("gap-npm-pack-");
+  const packed = runNpm(
+    ["pack", "--pack-destination", packDir, "--json", "--ignore-scripts"],
+    PACKAGE_ROOT,
+  );
+  const [details] = JSON.parse(packed.stdout);
+  assert.equal(details.name, SERVER_NAME);
+  assert.equal(details.version, SERVER_VERSION);
+  const files = details.files.map((file) => file.path);
+  for (const required of [
+    "package.json",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "mcp-server/bin/godot-agent-play.js",
+    "mcp-server/src/cli.js",
+    "addons/agent_play/agent_play_bridge_main.gd",
+    "addons/agent_play/icon.svg",
+    "docs/adapting.md",
+    "docs/clients.md",
+    "docs/development.md",
+    "docs/protocol.md",
+  ]) {
+    assert.ok(files.includes(required), `npm tarball is missing ${required}`);
+  }
+  for (const prefix of [
+    "mcp-server/test/",
+    "mcp-server/scripts/",
+    "mcp-server/examples/",
+    "Fixture/",
+    "docs/media/",
+    ".godot/",
+    "node_modules/",
+    "dist/",
+  ]) {
+    assert.ok(files.every((file) => !file.startsWith(prefix)), `npm tarball must exclude ${prefix}`);
+  }
+  assert.ok(
+    files.every(
+      (file) => !/(^|\/)(\.env(?:\..*)?|project\.godot|\.mcp\.json|package-lock\.json)$/.test(file),
+    ),
+    "npm tarball must exclude local files and lockfiles",
+  );
+
+  const tarball = join(packDir, `godot-agent-play-${SERVER_VERSION}.tgz`);
+  assert.ok(existsSync(tarball));
+  const installDir = tempDir("gap-npm-install-");
+  runNpm(
+    ["install", "--no-audit", "--no-fund", "--ignore-scripts", "--no-save", tarball],
+    installDir,
+  );
+  const cliPath = join(
+    installDir,
+    "node_modules",
+    "godot-agent-play",
+    "mcp-server",
+    "bin",
+    "godot-agent-play.js",
+  );
+  assert.ok(existsSync(cliPath));
+  const version = spawnSync(process.execPath, [cliPath, "--version"], { encoding: "utf8" });
+  assert.equal(version.status, 0, version.stderr);
+  assert.equal(version.stdout.trim(), SERVER_VERSION);
+  const help = spawnSync(process.execPath, [cliPath, "--help"], { encoding: "utf8" });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /headless deterministic agent play/);
+
+  const npx = spawnSync(
+    process.platform === "win32" ? "npx.cmd" : "npx",
+    ["--yes", `--package=${tarball}`, "--", "godot-agent-play", "--version"],
+    { encoding: "utf8", windowsHide: true, shell: process.platform === "win32" },
+  );
+  assert.equal(npx.status, 0, npx.stderr);
+  assert.equal(npx.stdout.trim(), SERVER_VERSION);
+  const npxHelp = spawnSync(
+    process.platform === "win32" ? "npx.cmd" : "npx",
+    ["--yes", `--package=${tarball}`, "--", "godot-agent-play", "--help"],
+    { encoding: "utf8", windowsHide: true, shell: process.platform === "win32" },
+  );
+  assert.equal(npxHelp.status, 0, npxHelp.stderr);
+  assert.match(npxHelp.stdout, /headless deterministic agent play/);
+
+  const projectDir = tempDir("gap-npm-project-");
+  writeFileSync(
+    join(projectDir, "project.godot"),
+    'config_version=5\n\n[application]\n\nconfig/name="NpmSmoke"\n',
+  );
+  const install = spawnSync(process.execPath, [cliPath, "install-addon", projectDir], {
+    encoding: "utf8",
+  });
+  assert.equal(install.status, 0, install.stderr);
+  const installed = inspectInstalledAddon(projectDir, { targetVersion: SERVER_VERSION });
+  assert.equal(installed.valid, true, installed.issues.join("; "));
+  assert.equal(installed.upToDate, true);
 });
 
 test("cli parses the test command options and defaults", () => {

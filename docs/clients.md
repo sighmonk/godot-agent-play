@@ -1,17 +1,38 @@
 # Connecting MCP clients
 
 `godot-agent-play` runs as a local stdio MCP server. Any client that can launch a stdio command
-can drive the game: the client starts Node.js 22+ with
-`mcp-server/bin/godot-agent-play.js --project <game-dir> --adapter <res://AgentPlay/GameAdapter.gd>`,
-and the server spawns Godot headlessly with the bundled GDScript runtime (`--script`) or your
-addon runtime/scene if you configure one. The adapter is game-owned; see [adapting.md](adapting.md).
+can drive the game: the client starts the CLI with
+`--project <game-dir> --adapter <res://AgentPlay/GameAdapter.gd>`, and the server spawns Godot
+headlessly with the bundled GDScript runtime (`--script`) or your addon runtime/scene if you
+configure one. The adapter is game-owned; see [adapting.md](adapting.md).
 
-The MCP server is distributed as GitHub Release artifacts rather than on the npm registry. Download
-the pinned `godot-agent-play-vX.Y.Z.zip` from the
-[Releases page](https://github.com/sighmonk/godot-agent-play/releases) (or use this repository
-checkout) and point the client at its absolute `mcp-server/bin/godot-agent-play.js` path. An npm
-tarball (`godot-agent-play-X.Y.Z.tgz`) is attached to each release for `npm install -g`
-installations. Pinned install and update commands are in
+The MCP server is published on npm as `godot-agent-play`. Pin the release version in the client
+config so upgrades are explicit; `npx` runs without a global install (add `-y` so the client's
+non-interactive shell does not wait for a package-install prompt):
+
+```json
+{
+  "command": "npx",
+  "args": [
+    "-y",
+    "godot-agent-play@X.Y.Z",
+    "--project",
+    "/path/to/your/game",
+    "--adapter",
+    "res://AgentPlay/GameAdapter.gd"
+  ]
+}
+```
+
+Replace `X.Y.Z` with the release version (for example `0.1.0`). Installing globally with
+`npm install -g godot-agent-play@X.Y.Z` and using `"command": "godot-agent-play"` also works when
+`npx` is not available in the client's environment. To update, change the pinned version in the
+client config and, if you installed the addon, run
+`npx -y godot-agent-play@X.Y.Z update-addon <game-dir>`. Without npm, download the pinned
+`godot-agent-play-vX.Y.Z.zip` from the
+[Releases page](https://github.com/sighmonk/godot-agent-play/releases) and point the client at its
+absolute `mcp-server/bin/godot-agent-play.js` path (pin all `X.Y.Z` versions to the same release).
+Pinned install and update commands are in
 [development.md](development.md#releases-and-versioning). The examples below use the default no-addon
 runtime (`--adapter`). If you installed the addon and want to pin its runtime, add
 `"--runtime", "res://addons/agent_play/agent_play_bridge_main.gd"` after `--adapter`; if you authored
@@ -22,24 +43,27 @@ a bridge scene in the editor, replace `--adapter <path>` with
 
 `godot-agent-play config` prints the exact config block for a client to stdout and a one-line hint
 with the target file to stderr. Paths are absolute and escaped for the output format, so Windows
-backslashes and spaces work without manual editing.
+backslashes and spaces work without manual editing. The generated config launches Node with the
+installed CLI path; running `config` from an npx cache records that cache directory, so for a
+stable generated config install the package globally (`npm install -g godot-agent-play@X.Y.Z`) or
+run it from a release archive or checkout, or paste the pinned `npx` snippet above instead.
 
 Windows (PowerShell):
 
 ```powershell
-node C:\path\to\godot-agent-play\mcp-server\bin\godot-agent-play.js config --client copilot --project C:\path\to\your\game --adapter res://AgentPlay/GameAdapter.gd
+godot-agent-play config --client copilot --project C:\path\to\your\game --adapter res://AgentPlay/GameAdapter.gd
 ```
 
 macOS/Linux (POSIX shell):
 
 ```bash
-node /path/to/godot-agent-play/mcp-server/bin/godot-agent-play.js config --client copilot --project /path/to/your/game --adapter res://AgentPlay/GameAdapter.gd
+godot-agent-play config --client copilot --project /path/to/your/game --adapter res://AgentPlay/GameAdapter.gd
 ```
 
-When the CLI is on `PATH` (or installed from a package), replace
-`node <repo>/mcp-server/bin/godot-agent-play.js` with `godot-agent-play`. Redirect stdout to create
-the file directly (`... config --client vscode ... > .vscode/mcp.json`) or copy the block into the
-existing JSON/TOML file.
+From a checkout, run the same command as
+`node mcp-server/bin/godot-agent-play.js config ...`. Redirect stdout to create the file directly
+(`... config --client vscode ... > .vscode/mcp.json`) or copy the block into the existing
+JSON/TOML file.
 
 | Option | Description |
 | --- | --- |
@@ -325,13 +349,15 @@ not expose it through a network transport; see [security.md](security.md).
 
 ## Verify a connection
 
-Every documented config launches the same command:
+Every documented config launches the same CLI:
 
 ```text
-<node> <repo>/mcp-server/bin/godot-agent-play.js --project <game-dir> --adapter <res://AgentPlay/GameAdapter.gd>
+npx -y godot-agent-play@X.Y.Z --project <game-dir> --adapter <res://AgentPlay/GameAdapter.gd>
 ```
 
-Add `--runtime res://addons/agent_play/agent_play_bridge_main.gd` when pinning the addon runtime,
+Use `godot-agent-play ...` after a global `npm install -g godot-agent-play@X.Y.Z`, or
+`node <repo>/mcp-server/bin/godot-agent-play.js ...` from a checkout. Add
+`--runtime res://addons/agent_play/agent_play_bridge_main.gd` when pinning the addon runtime,
 or use `--bridge-scene <res://...>` for an editor-authored scene instead of `--adapter`.
 
 A healthy connection answers `initialize` and returns these seven tools from `tools/list`:

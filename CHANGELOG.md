@@ -8,6 +8,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 [versioning policy](docs/protocol.md#versioning) and the
 [release process](docs/development.md#releases-and-versioning).
 
+## [Unreleased]
+
+### Added
+
+- npm publishing: publish metadata (`keywords`, public `publishConfig`, docs-only package files) and
+  a provenance-enabled `publish-npm` release job, with npm trusted-publishing and `NPM_TOKEN`
+  setup documented.
+- npm install and update docs: `npx -y godot-agent-play@X.Y.Z`, `npm install -g` and
+  `update-addon` from the pinned npm version, alongside the release archive flow.
+
 ## [0.1.0] - 2026-12-28
 
 ### Added

@@ -151,7 +151,8 @@ rules) is in [protocol.md](protocol.md#versioning).
 Bump these files together before tagging a release. The runtime is GDScript: there is no C# project
 to bump, and C# files must not be added or edited for a release.
 
-- [ ] `package.json` — `version` is the source of truth for the release (`X.Y.Z`).
+- [ ] `package.json` — `version` is the source of truth for the release (`X.Y.Z`); keep the npm
+      publish metadata (`publishConfig`, `keywords`, `files`, `repository`, `engines`) intact.
 - [ ] `mcp-server/src/protocol.js` — keep `SERVER_VERSION` equal to `package.json` `version`.
 - [ ] `CHANGELOG.md` — move the `Unreleased` entries under `## [X.Y.Z] - YYYY-MM-DD`; the GitHub
       Release notes are generated from that section.
@@ -183,9 +184,17 @@ node mcp-server/scripts/release.mjs asset-store-smoke --tag v0.1.0
 `node mcp-server/scripts/release.mjs package --tag vX.Y.Z --out dist` builds
 `dist/godot-agent-play-vX.Y.Z.zip` with one root folder `godot-agent-play-vX.Y.Z/` containing
 `addons/agent_play/`, `mcp-server/`, `Fixture/`, `docs/` (Markdown only), `package.json`, `README.md`,
-`CHANGELOG.md` and `LICENSE`. The release workflow also attaches the npm tarball
-`godot-agent-play-X.Y.Z.tgz` (built with `npm pack`), the addon-only
-`godot-agent-play-vX.Y.Z-asset-store.zip` for the Godot Asset Store and `SHA256SUMS.txt`.
+`CHANGELOG.md` and `LICENSE`. The release workflow also builds the npm tarball
+`godot-agent-play-X.Y.Z.tgz` (with `npm pack`), publishes it to the npm registry as
+`godot-agent-play@X.Y.Z` with provenance and attaches it to the release together with the
+addon-only `godot-agent-play-vX.Y.Z-asset-store.zip` for the Godot Asset Store and
+`SHA256SUMS.txt`.
+
+The npm tarball contains only `addons/agent_play/`, `mcp-server/bin/`, `mcp-server/src/`,
+`docs/*.md`, `README.md`, `CHANGELOG.md`, `LICENSE` and `package.json`; tests, `Fixture/`,
+`docs/media/`, build output and local files are excluded. `release.mjs check` also validates the
+publish metadata (`repository`, `bugs`, `homepage`, `keywords`, `engines.node >= 22`,
+`publishConfig.access: public` and the required `files` entries).
 
 The smoke check extracts the zip into a temporary directory, validates the archive layout and
 required files, runs the extracted CLI with `--version`, then runs `install-addon` against a temporary
@@ -214,20 +223,60 @@ first release a one-action step:
    `dry_run` to build and smoke-test the artifacts without creating a tag or release.
 2. The workflow validates the tag against `package.json`, `SERVER_VERSION` and `CHANGELOG.md`, runs
    the Godot and Node checks from CI, builds and smoke-tests the artifacts (including the Asset Store
-   addon archive), creates the tag at `main` HEAD and publishes the GitHub Release with the changelog
-   section as notes and the artifacts attached.
+   addon archive), creates the tag at `main` HEAD, publishes the GitHub Release with the changelog
+   section as notes and the artifacts attached, then publishes the npm tarball to the npm registry.
 3. Alternatively, push a `vX.Y.Z` tag on the release commit; the same workflow runs for `v*.*.*` tag
    pushes and publishes the release for that tag.
 
-The workflow uses only `GITHUB_TOKEN`: `contents: read` for verification and packaging, and
-`contents: write` only in the publish job. A manual dispatch for an existing tag fails instead of
-overwriting a published release.
+The workflow uses `GITHUB_TOKEN` (`contents: read` for verification and packaging, `contents: write`
+only in the `publish` job) and, in the `publish-npm` job, npm trusted publishing or the `NPM_TOKEN`
+secret; `publish-npm` is the only job with `id-token: write`. A manual dispatch for an existing tag
+fails instead of overwriting a published release, and npm rejects republishing an existing version.
+
+### npm publishing setup
+
+The `publish-npm` job publishes the tarball built by the `package` job to
+`https://registry.npmjs.org` after the GitHub Release is created. It runs on Node 24 (npm 11.5.1 or
+newer) with `id-token: write` and `npm publish --access public --provenance`, so configure one of:
+
+- **Trusted publishing (preferred, no secret):** on npmjs.com open the `godot-agent-play` package
+  settings → **Trusted publishing** → GitHub Actions and add user `sighmonk`, repository
+  `godot-agent-play`, workflow filename `release.yml`, allowing direct `npm publish` (new
+  configurations otherwise allow only `npm stage publish`). npm issues short-lived OIDC credentials
+  to that exact workflow and generates the provenance attestation automatically; `NPM_TOKEN` can
+  stay unset. The trusted publisher must complete a first successful publish within two days of
+  being created.
+- **Token fallback:** create an npm granular access token with read/write access to
+  `godot-agent-play` and save it as the repository secret `NPM_TOKEN`
+  (`gh secret set NPM_TOKEN --repo sighmonk/godot-agent-play`). The workflow passes it to the publish
+  step as `NODE_AUTH_TOKEN`; `--provenance` still works because the job grants `id-token: write`.
+
+Prerelease versions (`vX.Y.Z-rc.N`) are published under the `next` dist-tag; stable versions go to
+`latest`. Without either credential `publish-npm` fails after the GitHub Release is created;
+`dry_run` skips both `publish` and `publish-npm`. Verify a publish with
+`npx -y godot-agent-play@X.Y.Z --version` and `npm view godot-agent-play@X.Y.Z version`; the
+provenance attestation is shown on the npm package page and can be checked with
+`npm audit signatures` in a directory that installed the package.
 
 ### Pinned install and update
 
-Download `godot-agent-play-vX.Y.Z.zip` from the
+Pin one release version (`X.Y.Z`, for example `0.1.0`) in every command and client config. With
+npm, run the package without a global install:
+
+```powershell
+npx -y godot-agent-play@X.Y.Z --version
+npx -y godot-agent-play@X.Y.Z install-addon C:\path\to\your\game
+```
+
+`npm install -g godot-agent-play@X.Y.Z` installs the `godot-agent-play` command globally instead. To
+update, use the new `X.Y.Z` in `npx` (or reinstall globally), point the MCP client at the new
+version (see [clients.md](clients.md)) and, if you installed the addon, run
+`npx -y godot-agent-play@X.Y.Z update-addon <project>` (or `install-addon <project> --force`);
+projects using the default no-addon runtime need only the version change.
+
+Without npm, or for an offline toolchain, download `godot-agent-play-vX.Y.Z.zip` from the
 [Releases page](https://github.com/sighmonk/godot-agent-play/releases) and unzip it to a stable
-folder. Replace `X.Y.Z` with the release version (for example `0.1.0`).
+folder. Replace `X.Y.Z` with the release version.
 
 Windows (PowerShell):
 

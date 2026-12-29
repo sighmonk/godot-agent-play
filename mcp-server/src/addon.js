@@ -388,7 +388,7 @@ export function updateInstalledAddon({
   if (version !== SERVER_VERSION) {
     throw new AddonError(
       `Requested addon version ${version} is not available offline; this package bundles ${SERVER_VERSION}. ` +
-        "Omit --version to use the bundled version (npm package publishing is tracked in issue #9).",
+        `Omit --version to use the bundled version, or run update-addon from godot-agent-play@${version}.`,
     );
   }
   const source = validateAddonSource(sourceDir);

@@ -378,14 +378,18 @@ version stays pinned:
   `--runtime res://addons/agent_play/agent_play_bridge_main.gd` (or author a bridge scene). Update
   the addon through the store and keep the MCP server version and protocol matched. Listing fields,
   archive layout and update steps are in [asset-store.md](asset-store.md).
-- **Installer copy:** copy the addon from a pinned release artifact or checked-out release of this
-  repository with `node mcp-server/bin/godot-agent-play.js install-addon <project>` (or
-  `godot-agent-play install-addon <project>` when the CLI is on `PATH`). Use `--force` to replace an
-  existing copy. `install-addon` writes `addons/agent_play/agent_play_install.json` with the package
-  version, `protocolVersion` and SHA-256 checksums/sizes for every installed file; commit that
-  manifest with the addon folder. Update the pin with `update-addon <project>`, which validates the
-  manifest and atomically replaces `addons/agent_play/` with the bundled copy while preserving
-  unrelated folders under `addons/`. Download and pinned update commands for tagged releases are in
+- **Installer copy:** copy the addon from the npm package
+  (`npx -y godot-agent-play@X.Y.Z install-addon <project>`; after
+  `npm install -g godot-agent-play@X.Y.Z` the shorter `godot-agent-play install-addon <project>`
+  works too), a pinned release artifact or a checked-out release of this repository
+  (`node mcp-server/bin/godot-agent-play.js install-addon <project>`). Pin `X.Y.Z` to the release
+  version you use for the MCP server; running both from the same version keeps them on one
+  package. Use `--force` to replace an existing copy. `install-addon` writes
+  `addons/agent_play/agent_play_install.json` with the package version, `protocolVersion` and
+  SHA-256 checksums/sizes for every installed file; commit that manifest with the addon folder.
+  Update the pin with `update-addon <project>`, which validates the manifest and atomically
+  replaces `addons/agent_play/` with the bundled copy while preserving unrelated folders under
+  `addons/`. Install and pinned update commands for npm and tagged releases are in
   [development.md](development.md#releases-and-versioning).
 - **Submodule/subtree:** add this repository as a git submodule or vendor copy at a pinned
   tag/commit and expose `addons/agent_play` in your project; update the pin deliberately and re-run
@@ -393,16 +397,16 @@ version stays pinned:
 
 `update-addon` works offline against the CLI package you run it from: the target version is that
 package's version (`SERVER_VERSION` / `package.json`), so `--version <x.y.z>` is accepted only when
-it matches the bundled version. To move to a newer release, download and unpack the new release
-artifact and run its `update-addon` (or `install-addon --force`); package-manager/npm publishing is
-tracked in [#9](https://github.com/sighmonk/godot-agent-play/issues/9).
+it matches the bundled version. To move to a newer release, run the new version's `update-addon` —
+for example `npx -y godot-agent-play@X.Y.Z update-addon <project>`, or unpack the new release
+artifact and run its `update-addon` (or `install-addon --force`).
 Use `--check` for a read-only validation report or `--dry-run` to see the planned replacement
 without writing `addons/agent_play/`:
 
 ```powershell
-node mcp-server/bin/godot-agent-play.js update-addon C:\path\to\your\game --check
-node mcp-server/bin/godot-agent-play.js update-addon C:\path\to\your\game
-node mcp-server/bin/godot-agent-play.js update-addon C:\path\to\your\game --json
+npx -y godot-agent-play@X.Y.Z update-addon C:\path\to\your\game --check
+npx -y godot-agent-play@X.Y.Z update-addon C:\path\to\your\game
+npx -y godot-agent-play@X.Y.Z update-addon C:\path\to\your\game --json
 ```
 
 Human output shows the installed pin and validity (version, checksum/layout issues and file count),
@@ -466,10 +470,10 @@ only appended when missing and never rewrites other lines. It never creates `*.t
 editor, not generated scenes. Add `--json` for a machine-readable result with `ok`, `command`
 (`"init"`), `adapterPath`, `client`, `files` (each with `path`, `kind` and `action`), `gitIgnore`,
 `clientConfig` (`path`, `format`, `hint`, `text`) and `nextSteps`; failures with `--json` print
-`{ "ok": false, "command": "init", "error": "..." }` and exit 1. Run the CLI from this checkout or a
-pinned release archive (see [development.md](development.md#releases-and-versioning)) until npm
-publishing exists ([#9](https://github.com/sighmonk/godot-agent-play/issues/9)); copy-paste configs
-and client-specific locations are in [clients.md](clients.md).
+`{ "ok": false, "command": "init", "error": "..." }` and exit 1. Run the CLI with
+`npx -y godot-agent-play@X.Y.Z`, from a global npm install, from a pinned release archive or from
+this checkout (see [development.md](development.md#releases-and-versioning)); copy-paste configs and
+client-specific locations are in [clients.md](clients.md).
 
 ## Doctor diagnostics
 
@@ -546,17 +550,19 @@ Each check has `id`, `status` (`ok`, `warn` or `fail`), `message` and an optiona
 counts statuses. On failure `ok` is false, `bridge.ready` is false when the handshake ran and failed,
 and `bridge` is `null` when the handshake was skipped because an earlier check failed. Argument
 errors with `--json` print `{ "ok": false, "command": "doctor", "error": "..." }` and exit 1.
-Client setup after `doctor` passes is covered in [clients.md](clients.md); installing the CLI through
-npm is tracked in [#9](https://github.com/sighmonk/godot-agent-play/issues/9).
+Client setup after `doctor` passes is covered in [clients.md](clients.md); install and update
+commands for the npm package and release archives are in
+[development.md](development.md#releases-and-versioning).
 
 ## Authoring the bridge scene (optional addon mode)
 
 Do not create or edit `.tscn` files by hand; Godot owns scenes. Only needed if you prefer an
 editor-authored scene over `--adapter`; the default runtime needs no scene. In the Godot editor:
 
-1. Copy the addon into your project (from this repository run
-   `node mcp-server/bin/godot-agent-play.js install-addon <project>`, or `godot-agent-play
-   install-addon <project>` when the CLI is installed; use `--force` to replace an existing copy).
+1. Copy the addon into your project (run `npx -y godot-agent-play@X.Y.Z install-addon <project>`,
+   `godot-agent-play install-addon <project>` after a global npm install, or
+   `node mcp-server/bin/godot-agent-play.js install-addon <project>` from this repository; use
+   `--force` to replace an existing copy).
 2. Create a new scene whose root is a `Node` and attach
    `res://addons/agent_play/agent_play_bridge.gd` (the exported `adapter_path` can point to the
    adapter, or the bridge finds a direct child implementing the adapter methods).
