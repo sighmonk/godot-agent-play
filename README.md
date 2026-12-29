@@ -74,11 +74,25 @@ regression.
 ## Quick start
 
 Requirements: Godot 4.3 or newer (standard or .NET build, 4.8 primary; on Windows use the console
-executable) and Node.js 22 or newer. No .NET SDK or addon installation is required. To use the
-GDScript runtime from the editor, install **Agent Play: Test your game!** from the
+executable) and Node.js 22 or newer. No .NET SDK or addon installation is required.
+
+Run the CLI published on npm without cloning the repository. Pin the release version (`X.Y.Z`, for
+example `0.1.0`; see [Releases](#releases)) so the package matches the protocol and replay format
+you tested against:
+
+```powershell
+npx -y godot-agent-play@X.Y.Z --version
+npx -y godot-agent-play@X.Y.Z init --project C:\path\to\your\game --client copilot
+```
+
+Or install it globally with `npm install -g godot-agent-play@X.Y.Z` and use `godot-agent-play ...`.
+To use the GDScript runtime from the editor, install **Agent Play: Test your game!** from the
 [Godot Asset Store](https://store.godotengine.org/asset/sighmonk/agent-play/) (or import the
 addon-only release archive; see [docs/asset-store.md](docs/asset-store.md)) and pair it with the
-Node MCP server from [Releases](https://github.com/sighmonk/godot-agent-play/releases).
+Node MCP server from npm or [Releases](https://github.com/sighmonk/godot-agent-play/releases).
+
+This repository is the development path. From a checkout, run the same CLI with
+`node mcp-server/bin/godot-agent-play.js`:
 
 ```powershell
 godot --headless --path . --import
@@ -91,21 +105,23 @@ The demo drives the reference fixture over MCP and verifies a replay byte-for-by
 command runs both fixture scenarios against the checked-in golden replays. The last command starts
 the MCP stdio server and waits for JSON-RPC input. Ready-to-paste configs for VS Code Copilot,
 Claude Code, Claude Desktop, Codex CLI, Cursor, Windsurf, Cline and generic stdio clients are in
-[docs/clients.md](docs/clients.md). The CLI is not published to the npm registry yet
-([#9](https://github.com/sighmonk/godot-agent-play/issues/9)); run it from this checkout or a pinned
-release archive (see [Releases](#releases)).
+[docs/clients.md](docs/clients.md).
 
 ## Use it with your game
 
+The commands below use `npx -y godot-agent-play@X.Y.Z`. Replace it with `godot-agent-play` after
+`npm install -g godot-agent-play@X.Y.Z`, or with `node mcp-server/bin/godot-agent-play.js` when
+running from a checkout.
+
 ```powershell
 # 1. Generate a GDScript adapter scaffold with TODOs for your game rules
-node mcp-server/bin/godot-agent-play.js init-adapter C:\path\to\your\game --name MyGameAdapter
+npx -y godot-agent-play@X.Y.Z init-adapter C:\path\to\your\game --name MyGameAdapter
 
 # 2. Point the MCP server at your game and adapter (bundled no-addon runtime)
-node mcp-server/bin/godot-agent-play.js --project C:\path\to\your\game --adapter res://AgentPlay/MyGameAdapter.gd
+npx -y godot-agent-play@X.Y.Z --project C:\path\to\your\game --adapter res://AgentPlay/MyGameAdapter.gd
 
 # 3. Or print a ready-to-paste MCP client config
-node mcp-server/bin/godot-agent-play.js config --client copilot --project C:\path\to\your\game --adapter res://AgentPlay/MyGameAdapter.gd
+npx -y godot-agent-play@X.Y.Z config --client copilot --project C:\path\to\your\game --adapter res://AgentPlay/MyGameAdapter.gd
 ```
 
 `init` wraps the same scaffold and also writes the client snippet, the exact Godot editor steps
@@ -115,9 +131,9 @@ manifest, replay directory, git-ignore and export warnings) and keep an installe
 `update-addon`:
 
 ```powershell
-node mcp-server/bin/godot-agent-play.js init --project C:\path\to\your\game --client copilot
-node mcp-server/bin/godot-agent-play.js doctor --project C:\path\to\your\game --adapter res://AgentPlay/MyGameAdapter.gd
-node mcp-server/bin/godot-agent-play.js update-addon C:\path\to\your\game --check
+npx -y godot-agent-play@X.Y.Z init --project C:\path\to\your\game --client copilot
+npx -y godot-agent-play@X.Y.Z doctor --project C:\path\to\your\game --adapter res://AgentPlay/MyGameAdapter.gd
+npx -y godot-agent-play@X.Y.Z update-addon C:\path\to\your\game --check
 ```
 
 `doctor` exits non-zero on failures with concrete fixes; `init` supports `--force` and
@@ -147,32 +163,41 @@ Misconfigured adapter subtrees are flagged by the determinism audit (sorted warn
 ready handshake, stderr warnings in the MCP server, and `--strict-audit` /
 `AGENT_PLAY_STRICT_AUDIT=1` to fail startup); see the audit warning codes and the deterministic
 ordering checklist in [docs/adapting.md](docs/adapting.md#determinism-audit). Stress-check a saved
-replay repeatedly with `node mcp-server/bin/godot-agent-play.js verify-replay <name|path> --repeat 10`
+replay repeatedly with `npx -y godot-agent-play@X.Y.Z verify-replay <name|path> --repeat 10`
 (fast mode adds `--fixed-fps 60`; add `--realtime` for real-time 60 Hz physics pacing; exit codes
 `0` pass, `1` error, `2` mismatch); see
 [replay stability check](docs/adapting.md#replay-stability-check).
 
 ## Releases
 
-Pin a tagged release (SemVer) instead of tracking `main`. Download `godot-agent-play-vX.Y.Z.zip` from
-the [Releases page](https://github.com/sighmonk/godot-agent-play/releases), unzip it to a stable
-folder and point your MCP client at the extracted `mcp-server/bin/godot-agent-play.js`. Replace
-`X.Y.Z` with the release version (for example `0.1.0`):
+Pin a tagged release (SemVer) instead of tracking `main`. Replace `X.Y.Z` with the release version
+(for example `0.1.0`). The package is published to npm as `godot-agent-play` with provenance, so
+`npx -y godot-agent-play@X.Y.Z` and `npm install -g godot-agent-play@X.Y.Z` run exactly that pinned
+version:
+
+```powershell
+npx -y godot-agent-play@X.Y.Z --version
+npx -y godot-agent-play@X.Y.Z install-addon C:\path\to\your\game
+```
+
+To update, pin the new `X.Y.Z` in your commands or MCP client config and, if you installed the
+addon, run `npx -y godot-agent-play@X.Y.Z update-addon <project>` from the new version (or
+`install-addon <project> --force`); projects using the default no-addon runtime only change the
+pinned version. Without npm, each release also attaches `godot-agent-play-vX.Y.Z.zip` (source
+archive), the npm tarball `godot-agent-play-X.Y.Z.tgz`, the addon-only
+`godot-agent-play-vX.Y.Z-asset-store.zip` for the Godot Asset Store and `SHA256SUMS.txt`. Download
+the zip from the [Releases page](https://github.com/sighmonk/godot-agent-play/releases), unzip it to
+a stable folder and point your MCP client at the extracted `mcp-server/bin/godot-agent-play.js`:
 
 ```powershell
 node C:\tools\godot-agent-play-vX.Y.Z\mcp-server\bin\godot-agent-play.js --version
 node C:\tools\godot-agent-play-vX.Y.Z\mcp-server\bin\godot-agent-play.js install-addon C:\path\to\your\game
 ```
 
-To update, unzip the new `vX.Y.Z` release into a new folder, point the client at its
-`mcp-server/bin/godot-agent-play.js` and run `update-addon <project>` (or
-`install-addon <project> --force`) if you installed the addon. Each release also attaches the
-addon-only `godot-agent-play-vX.Y.Z-asset-store.zip` for the Godot Asset Store, the npm tarball and
-`SHA256SUMS.txt`. See
-[Releases and versioning](docs/development.md#releases-and-versioning) for the version bump checklist
-and release steps, and [protocol versioning](docs/protocol.md#versioning) for how package SemVer
-relates to `protocolVersion`, replay `schemaVersion` (currently `2`; `1` is still readable) and
-`observationSchemaVersion`.
+See [Releases and versioning](docs/development.md#releases-and-versioning) for the version bump
+checklist and release steps, and [protocol versioning](docs/protocol.md#versioning) for how package
+SemVer relates to `protocolVersion`, replay `schemaVersion` (currently `2`; `1` is still readable)
+and `observationSchemaVersion`.
 
 ## Documentation
 
