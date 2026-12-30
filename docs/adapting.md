@@ -276,7 +276,7 @@ deterministic output byte-identical:
   reference fixture exposes rounded positions in `view` and `ChaseAttackPolicy` uses it with a JSON
   fallback when `view` is absent. Conditions use `numbers` and `texts` directly.
 - **Large traces stay bounded by the protocol limits.** `step` accepts up to 1200 actions per call;
-  `replay`/`replay_verify` cap at 7200 ticks. Pass `trace: true` only when the per-tick observations
+  `replay`/`replay_verify` cap at 36000 ticks. Pass `trace: true` only when the per-tick observations
   are needed in the response: the trace grows with ticks and adds JSON payload to every response.
 - **Cached and canonical helpers are shared.** The bridge serializes `manifest`/`scenarios` once at
   startup, reuses the request parser, caches the last normalized action (common for hold actions and
@@ -290,9 +290,13 @@ batches and `run_until` wait for wall-clock physics frames, matching `run_until`
 `timeoutMs` semantics. For long scenarios that must be reproducible regardless of machine load, use
 `run_until`'s `maxTicks` budget (or a scenario's `maxTicks`) instead of—or alongside—`timeoutMs`:
 the run stops with `outcome: "maxTicks"` after exactly that many simulation ticks while still
-reporting `ticksRun` and `elapsedMs`. Passing `--fixed-fps 60` before the launcher or scene
-decouples frames from the wall clock so simulation runs as fast as the CPU allows while keeping the
-same fixed delta and observation/action/replay bytes:
+reporting `ticksRun` and `elapsedMs`. `maxTicks` accepts 1–36000 ticks (10 simulated minutes at
+60 Hz) and replays hold up to 36000 ticks, so long timeline beats such as a 5:00 beat (18000 ticks)
+fit in a scenario and verify byte-for-byte. For long runs, combine `maxTicks` with `--fixed-fps 60`
+(or the runner's `--fixed-fps` / `verify-replay` fast mode) so CI does not wait in real time; the
+tick budget alone still bounds the run deterministically. Passing `--fixed-fps 60` before the
+launcher or scene decouples frames from the wall clock so simulation runs as fast as the CPU allows
+while keeping the same fixed delta and observation/action/replay bytes:
 
 ```powershell
 # Fast-forward through MCP with the bundled runtime
@@ -370,7 +374,7 @@ before readiness and the MCP server validates it again before building tools:
 - `policies`: array of `{"name", "description", "optionsSchema"?}` entries with unique names.
 - `scenarios`: array of
   `{"id", "description", "seed", "policy", "condition", "timeoutMs"?, "maxTicks"?, "options"?}`
-  entries with unique ids. Declare `timeoutMs` (100–60000), `maxTicks` (1–7200), or both; a tick
+  entries with unique ids. Declare `timeoutMs` (100–60000), `maxTicks` (1–36000), or both; a tick
   budget is the wall-clock-independent option for long scenarios. `options` is a JSON object.
   Conditions are parsed and validated at bridge startup.
 
@@ -922,10 +926,10 @@ The runtime, bridge scenes, adapter scripts and replay files are development-onl
 - Conditions are statically checked against the manifest at startup and on each `run_until`; keep
   metric names stable when scenarios reference them.
 - `run_until` with `timeoutMs` bounds wall-clock time and also caps ticks using the project's fixed
-  physics rate, so a slow machine cannot run unbounded ticks; `maxTicks` bounds only simulation
-  ticks and is the reproducible choice for long runs. Pending observation `choices` are validated
-  by the harness and listed in `observation["choices"]` for policies; answer them with an action
-  `choice` (index or id) or the draft stays pending.
+  physics rate, so a slow machine cannot run unbounded ticks; `maxTicks` (1–36000) bounds only
+  simulation ticks and is the reproducible choice for long runs. Pending observation `choices` are
+  validated by the harness and listed in `observation["choices"]` for policies; answer them with
+  an action `choice` (index or id) or the draft stays pending.
 - Save replays after reset (or verify they include the reset's actions); the replay stores the
   actions applied since the last reset.
 - The observation `tick` is the harness tick; if a pause action consumes a tick without a simulation

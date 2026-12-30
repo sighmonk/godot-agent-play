@@ -1532,6 +1532,71 @@ test("verify-replay CLI checks repeated fixture replays in fast and realtime mod
   assert.match(scene.stdout, /ticks=8 repeats=2 mode=fast/);
 });
 
+test("long run over the previous 7200 tick cap replays byte-for-byte", { timeout: 180000 }, async () => {
+  const bridgeMain = join(PACKAGE_ROOT, "addons", "agent_play", "agent_play_bridge_main.gd");
+  const bridge = startBridgeProcess(
+    resolveGodotPath(),
+    [
+      "--headless",
+      "--fixed-fps",
+      "60",
+      "--path",
+      PACKAGE_ROOT,
+      "--script",
+      bridgeMain,
+      "--",
+      "--adapter=res://Fixture/FixtureAdapter.gd",
+    ],
+    PACKAGE_ROOT,
+  );
+  try {
+    const ready = await bridge.waitFor((message) => message.ready === true);
+    assert.equal(ready.protocolVersion, PROTOCOL_VERSION);
+    const runLong = async (baseId) => {
+      bridge.send({ id: baseId, cmd: "reset", seed: 24301 });
+      const reset = await bridge.waitFor((message) => message.id === baseId);
+      assert.equal(reset.ok, true);
+      bridge.send({
+        id: baseId + 1,
+        cmd: "run_until",
+        condition: "time >= 125",
+        policy: "idle",
+        maxTicks: 12000,
+      });
+      const run = await bridge.waitFor((message) => message.id === baseId + 1, 60000);
+      assert.equal(run.ok, true);
+      assert.equal(run.reached, true);
+      assert.equal(run.outcome, "condition");
+      assert.equal(run.ticksRun, 7500);
+      assert.equal(run.tick, 7500);
+      assert.equal(run.observation.timeSeconds, 125);
+      bridge.send({ id: baseId + 2, cmd: "replay" });
+      return await bridge.waitFor((message) => message.id === baseId + 2, 60000);
+    };
+    const firstReplay = await runLong(1);
+    assert.equal(firstReplay.ok, true);
+    const replay = JSON.parse(firstReplay.replay);
+    assert.equal(replay.ticks, 7500);
+    assert.equal(replay.inputs.length, 7500);
+    assert.equal(replay.observations.length, 7501);
+    const secondReplay = await runLong(10);
+    assert.equal(secondReplay.ok, true);
+    assert.equal(secondReplay.replay, firstReplay.replay);
+    bridge.send({ id: 20, cmd: "replay_verify", replay: firstReplay.replay });
+    const verify = await bridge.waitFor((message) => message.id === 20, 60000);
+    assert.equal(verify.ok, true);
+    assert.equal(verify.matches, true);
+    assert.equal(verify.firstDifference, null);
+    assert.equal(verify.ticks, 7500);
+    assert.equal(verify.observations, 7501);
+    assert.deepEqual(bridge.protocolErrors(), []);
+    assert.equal(bridge.stderr(), "");
+  } finally {
+    const exit = await bridge.close();
+    assert.equal(exit.code, 0);
+  }
+});
+
 test("installed addon runtime drives the fixture adapter through MCP", { timeout: 180000 }, async () => {
   const projectDir = tempDir("gap-addon-runtime-");
   writeFileSync(
@@ -1802,11 +1867,11 @@ test("bridge rejects malformed commands with structured errors", { timeout: 1800
         /^'maxTicks' must be an integer\.$/,
       );
     }
-    for (const maxTicks of [0, -1, 7201]) {
+    for (const maxTicks of [0, -1, 36001]) {
       await expectError(
         626,
         { cmd: "run_until", condition: "kills >= 1", maxTicks },
-        /^'maxTicks' must be between 1 and 7200\.$/,
+        /^'maxTicks' must be between 1 and 36000\.$/,
       );
     }
     await expectError(
@@ -1939,14 +2004,14 @@ test("bridge rejects malformed commands with structured errors", { timeout: 1800
     const oversizedReplay = JSON.stringify({
       schemaVersion: 1,
       seed: 1,
-      ticks: 7201,
-      inputs: Array.from({ length: 7201 }, () => ({})),
-      observations: Array.from({ length: 7202 }, () => ({})),
+      ticks: 36001,
+      inputs: Array.from({ length: 36001 }, () => ({})),
+      observations: Array.from({ length: 36002 }, () => ({})),
     });
     await expectError(
       91,
       { cmd: "replay_verify", replay: oversizedReplay },
-      /^Invalid replay: Replay has 7201 inputs; at most 7200 are supported\./,
+      /^Invalid replay: Replay has 36001 inputs; at most 36000 are supported\./,
     );
     await expectError(
       92,

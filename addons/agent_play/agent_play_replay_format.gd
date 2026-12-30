@@ -8,7 +8,7 @@ extends RefCounted
 
 const CURRENT_SCHEMA_VERSION := 2
 const OLDEST_SCHEMA_VERSION := 1
-const MAX_TICKS := 7200
+const MAX_TICKS := 36000
 const MAX_SAFE_INTEGER := 9007199254740991
 const COMMON_FIELDS := ["schemaVersion", "seed", "ticks", "inputs", "observations"]
 const REQUIRED_METADATA_FIELDS := ["adapter", "protocolVersion", "observationSchemaVersion", "manifestHash"]
