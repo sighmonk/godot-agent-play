@@ -47,6 +47,7 @@ var _applied_inputs: Array = []
 var _replay_metadata: Dictionary = {}
 var _manifest_json := ""
 var _manifest_scenarios_json := ""
+var _capability_features: Array = ["choices", "maxTicks", "policyOptions", "bundledRuntime"]
 var _request_parser := JSON.new()
 var _has_cached_action := false
 var _cached_action_input := ""
@@ -66,6 +67,9 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_dir = (get_script() as Script).resource_path.get_base_dir()
 	_json = load(_dir + "/agent_play_json.gd")
+	var protocol_script = load(_dir + "/agent_play_protocol.gd")
+	if protocol_script != null:
+		_capability_features = Array(protocol_script.FEATURE_IDS)
 	_condition_script = load(_dir + "/agent_play_condition.gd")
 	_replay_format = load(_dir + "/agent_play_replay_format.gd").new()
 	_harness_script = load(_dir + "/agent_play_harness.gd")
@@ -84,7 +88,10 @@ func _ready() -> void:
 		return
 	_stdin_thread = Thread.new()
 	_stdin_thread.start(_read_stdin_loop)
-	var ready_line := "{\"ready\":true,\"protocolVersion\":" + str(PROTOCOL_VERSION)
+	var ready_line: String = (
+		"{\"ready\":true,\"protocolVersion\":" + str(PROTOCOL_VERSION)
+		+ ",\"runtime\":\"gdscript\",\"features\":" + str(_json.encode(_capability_features))
+	)
 	if _harness != null and not _harness.audit_warnings.is_empty():
 		ready_line += ",\"warnings\":" + _json.encode(_harness.audit_warnings)
 	_write_line(ready_line + "}")

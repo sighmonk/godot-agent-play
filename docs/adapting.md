@@ -566,8 +566,10 @@ Options mirror the server (`--project`, `--adapter`, `--runtime`, `--bridge-scen
   `addons/agent_play/*` (when the addon is present) and a bridge scene outside `AgentPlay/`.
 
 Human output prints `[ok]`, `[warn]` or `[fail]` per check, a `Fix:` line for failures and actionable
-warnings, bridge details (`Tools`, `Policies`, `Scenarios`) and a summary. Exit code is 0 when no
-check fails and 1 otherwise; warnings alone exit 0.
+warnings, a `Capabilities` block (package version, protocol, replay schema, runtime kind and
+supported feature identifiers), bridge details (`Runtime`, `Features`, `Tools`, `Policies`,
+`Scenarios`) and a summary. Exit code is 0 when no check fails and 1 otherwise; warnings alone exit
+0.
 
 With `--json` the command prints only JSON to stdout:
 
@@ -576,6 +578,15 @@ With `--json` the command prints only JSON to stdout:
   "ok": true,
   "command": "doctor",
   "version": "0.1.1",
+  "capabilities": {
+    "name": "godot-agent-play",
+    "version": "0.1.1",
+    "protocolVersion": 1,
+    "replaySchemaVersion": 2,
+    "oldestReplaySchemaVersion": 1,
+    "runtime": "gdscript",
+    "features": ["choices", "maxTicks", "policyOptions", "bundledRuntime"]
+  },
   "projectDir": "C:\\path\\to\\your\\game",
   "mode": "adapter",
   "checks": [
@@ -594,6 +605,8 @@ With `--json` the command prints only JSON to stdout:
   "bridge": {
     "ready": true,
     "protocolVersion": 1,
+    "runtime": "gdscript",
+    "features": ["choices", "maxTicks", "policyOptions", "bundledRuntime"],
     "manifest": { "name": "fixture", "protocolVersion": 1, "observationSchemaVersion": 2 },
     "tools": ["reset", "observe", "step", "run_until", "list_scenarios", "save_replay", "load_replay"],
     "policies": ["chase_attack", "idle"],

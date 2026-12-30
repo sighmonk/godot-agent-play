@@ -26,6 +26,7 @@ export function usage() {
     "  godot-agent-play install-addon <project> [--force]",
     "  godot-agent-play update-addon <project> [--version <x.y.z>] [--check | --dry-run] [--json]",
     "  godot-agent-play replay-diff <a.json> <b.json> [--schema <path>]",
+    "  godot-agent-play capabilities [--json]   Print version, protocol and supported runtime features",
     "  godot-agent-play --help | --version",
     "",
     "Launch modes (one GDScript runtime, two ways to run it):",
@@ -172,6 +173,9 @@ export function parseCliArgs(argv, options = {}) {
   if (first === "--version" || first === "-V") {
     return { command: "version" };
   }
+  if (first === "capabilities" || first === "--capabilities") {
+    return parseCapabilitiesArgs(argv.slice(1));
+  }
   if (first === "install-addon") {
     return parseInstallArgs(argv.slice(1), { cwd });
   }
@@ -199,6 +203,21 @@ export function parseCliArgs(argv, options = {}) {
     return parseReplayDiffArgs(argv.slice(1), { cwd, env, ...options });
   }
   return parseServeArgs(argv, { cwd, env, ...options });
+}
+
+function parseCapabilitiesArgs(argv) {
+  let json = false;
+  for (const arg of argv) {
+    if (arg === "--help" || arg === "-h") {
+      return { command: "help" };
+    }
+    if (arg === "--json") {
+      json = true;
+    } else {
+      throw new CliError(`Unknown capabilities option: ${arg}`);
+    }
+  }
+  return { command: "capabilities", json };
 }
 
 function readOptionValue(argv, index, arg) {

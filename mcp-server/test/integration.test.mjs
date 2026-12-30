@@ -319,6 +319,11 @@ test("MCP server drives the fixture adapter through the full tool workflow", { t
     assert.equal(init.protocolVersion, "2025-06-18");
     assert.equal(init.serverInfo.name, SERVER_NAME);
     assert.equal(init.serverInfo.version, SERVER_VERSION);
+    assert.equal(
+      init.capabilities.experimental["godot-agent-play"].version,
+      SERVER_VERSION,
+    );
+    assert.ok(init.capabilities.experimental["godot-agent-play"].features.includes("choices"));
     client.notify("notifications/initialized");
     assert.deepEqual(await client.request("ping"), {});
 
@@ -2279,8 +2284,12 @@ test("doctor validates the fixture adapter with bundled and installed addon runt
     assert.equal(bundledChecks[id].status, "ok", `${id}: ${bundledChecks[id].message}`);
   }
   assert.equal(bundledChecks.export.status, "warn");
+  assert.equal(bundledReport.capabilities.version, SERVER_VERSION);
+  assert.ok(bundledReport.capabilities.features.includes("choices"));
   assert.equal(bundledReport.bridge.manifest.name, "fixture");
   assert.equal(bundledReport.bridge.protocolVersion, PROTOCOL_VERSION);
+  assert.equal(bundledReport.bridge.runtime, "gdscript");
+  assert.ok(bundledReport.bridge.features.includes("maxTicks"));
   assert.deepEqual(bundledReport.bridge.tools, [
     "reset",
     "observe",

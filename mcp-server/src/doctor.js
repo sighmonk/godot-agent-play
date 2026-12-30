@@ -9,6 +9,7 @@ import {
   validateAddonSource,
 } from "./addon.js";
 import { AgentPlayBridge } from "./bridge.js";
+import { buildCapabilities } from "./capabilities.js";
 import { PACKAGE_ROOT } from "./clients.js";
 import { isPathIgnored } from "./ignore.js";
 import { SERVER_VERSION } from "./protocol.js";
@@ -678,6 +679,8 @@ export async function checkBridgeHandshake(options, deps = {}) {
     const bridgeData = {
       ready: true,
       protocolVersion: manifest.protocolVersion,
+      runtime: bridge.runtimeKind ?? "gdscript",
+      features: Array.isArray(bridge.features) ? bridge.features.slice() : [],
       manifest,
       tools,
       policies,
@@ -788,6 +791,7 @@ export async function runDoctor(options, deps = {}) {
     ok: summary.fail === 0,
     command: "doctor",
     version: SERVER_VERSION,
+    capabilities: buildCapabilities(),
     projectDir,
     mode: adapterPath ? "adapter" : "bridge-scene",
     godotPath: options.godotPath,
@@ -840,6 +844,14 @@ export function formatDoctorReport(result) {
       lines.push(`       Fix: ${indentFollowingLines(check.fix, "            ")}`);
     }
   }
+  if (result.capabilities) {
+    lines.push(
+      "",
+      "Capabilities:",
+      `  Version: ${result.capabilities.version}, protocol: ${result.capabilities.protocolVersion}, replay schema: ${result.capabilities.replaySchemaVersion} (reads ${result.capabilities.oldestReplaySchemaVersion}), runtime: ${result.capabilities.runtime}`,
+      `  Features (${result.capabilities.features.length}): ${result.capabilities.features.join(", ")}`,
+    );
+  }
   if (result.bridge?.ready) {
     const { manifest, tools, policies, scenarios } = result.bridge;
     lines.push(
@@ -847,6 +859,7 @@ export function formatDoctorReport(result) {
       "Bridge details:",
       `  Manifest: ${manifest.name} - ${manifest.description}`,
       `  Protocol: ${manifest.protocolVersion}, observation schema: ${manifest.observationSchemaVersion}, default policy: ${manifest.defaultPolicy ?? "none"}`,
+      `  Runtime: ${result.bridge.runtime ?? "gdscript"}, features (${(result.bridge.features ?? []).length}): ${(result.bridge.features ?? []).join(", ")}`,
       `  Tools (${tools.length}): ${tools.join(", ")}`,
       `  Policies (${policies.length}): ${policies.join(", ")}`,
       `  Scenarios (${scenarios.length}): ${scenarios.join(", ")}`,

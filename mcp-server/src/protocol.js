@@ -6,6 +6,18 @@ export const OLDEST_REPLAY_SCHEMA_VERSION = 1;
 export const DEFAULT_MCP_PROTOCOL_VERSION = "2025-06-18";
 export const BRIDGE_PREFIX = "@agent-play ";
 
+export const RUNTIME_KIND = "gdscript";
+
+// Register each additive runtime feature here once (with the first package version that shipped it)
+// and expose the same id in the bridge ready handshake, MCP initialize metadata, doctor output and
+// `godot-agent-play capabilities`.
+export const RUNTIME_FEATURES = Object.freeze([
+  { id: "choices", since: "0.1.1" },
+  { id: "maxTicks", since: "0.1.1" },
+  { id: "policyOptions", since: "0.1.0" },
+  { id: "bundledRuntime", since: "0.1.0" },
+]);
+
 export const MAX_STEP_TICKS = 1200;
 export const MAX_REPLAY_TICKS = 36000;
 export const MAX_VERIFY_REPEATS = 1000;

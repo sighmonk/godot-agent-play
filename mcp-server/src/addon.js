@@ -13,7 +13,8 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { PACKAGE_ROOT } from "./clients.js";
-import { PROTOCOL_VERSION, SERVER_NAME, SERVER_VERSION } from "./protocol.js";
+import { featureIds } from "./capabilities.js";
+import { PROTOCOL_VERSION, RUNTIME_KIND, SERVER_NAME, SERVER_VERSION } from "./protocol.js";
 
 export const ADDON_DIR_NAME = "agent_play";
 export const ADDON_MANIFEST_FILE = "agent_play_install.json";
@@ -104,6 +105,8 @@ export function buildAddonManifest(rootDir, { version = SERVER_VERSION } = {}) {
     name: SERVER_NAME,
     version,
     protocolVersion: PROTOCOL_VERSION,
+    runtime: RUNTIME_KIND,
+    features: featureIds(),
     files: computeAddonFiles(rootDir),
   };
 }
@@ -144,6 +147,14 @@ function validateManifestShape(manifest, issues) {
     issues.push(
       `Install manifest protocolVersion ${manifest.protocolVersion} does not match server protocol ${PROTOCOL_VERSION}.`,
     );
+    shapeValid = false;
+  }
+  if (
+    manifest.features !== undefined &&
+    (!Array.isArray(manifest.features) ||
+      manifest.features.some((feature) => typeof feature !== "string" || feature.trim() === ""))
+  ) {
+    issues.push("Install manifest features must be an array of strings.");
     shapeValid = false;
   }
   if (!Array.isArray(manifest.files)) {
