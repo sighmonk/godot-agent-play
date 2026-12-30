@@ -50,7 +50,10 @@ Or author a bridge scene in the Godot editor (root `Node` with
 
 ## Protocol and limits
 
-- `protocolVersion` is `1`; keep the runtime and MCP server on the same protocol version.
+- `protocolVersion` is `1`; keep the runtime and MCP server on the same protocol version. The
+  bridge ready handshake advertises `runtime: "gdscript"` and the supported `features` identifiers
+  (`choices`, `maxTicks`, `policyOptions`, `bundledRuntime`); `godot-agent-play capabilities --json`
+  reports the same feature surface without launching Godot.
 - Replay files use `schemaVersion` `2` (self-describing metadata); `schemaVersion` `1` replays remain
   readable.
 - Optional draft/choice fields: observations may expose pending options as `choices` and actions

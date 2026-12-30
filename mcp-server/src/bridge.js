@@ -46,6 +46,8 @@ export class AgentPlayBridge {
     this.verbose = Boolean(options.verbose);
     this.strictAudit = Boolean(options.strictAudit);
     this.auditWarnings = [];
+    this.runtimeKind = null;
+    this.features = [];
     this.child = null;
     this.ready = null;
     this.closing = false;
@@ -125,6 +127,8 @@ export class AgentPlayBridge {
     this.closing = false;
     this.outputTail = [];
     this.auditWarnings = [];
+    this.runtimeKind = null;
+    this.features = [];
     let godotArgs;
     try {
       godotArgs = this.buildGodotArgs();
@@ -214,6 +218,12 @@ export class AgentPlayBridge {
         );
         this.kill();
         return;
+      }
+      if (typeof message.runtime === "string" && message.runtime.trim() !== "") {
+        this.runtimeKind = message.runtime;
+      }
+      if (Array.isArray(message.features)) {
+        this.features = message.features.filter((feature) => typeof feature === "string");
       }
       if (Array.isArray(message.warnings)) {
         this.auditWarnings = message.warnings;

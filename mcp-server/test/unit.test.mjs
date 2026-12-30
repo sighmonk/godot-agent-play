@@ -15,6 +15,11 @@ import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { AgentPlayBridge } from "../src/bridge.js";
 import {
+  buildCapabilities,
+  formatCapabilitiesInstructions,
+  getCapabilities,
+} from "../src/capabilities.js";
+import {
   ADDON_MANIFEST_FILE,
   AddonError,
   inspectInstalledAddon,
@@ -52,6 +57,8 @@ import {
   OLDEST_REPLAY_SCHEMA_VERSION,
   PROTOCOL_VERSION,
   REPLAY_SCHEMA_VERSION,
+  RUNTIME_FEATURES,
+  RUNTIME_KIND,
   SERVER_NAME,
   SERVER_VERSION,
 } from "../src/protocol.js";
@@ -214,6 +221,23 @@ test("cli parses server options, env defaults and help", () => {
 
   assert.deepEqual(parseCliArgs(["--help"], { cwd, env: {} }), { command: "help" });
   assert.deepEqual(parseCliArgs(["--version"], { cwd, env: {} }), { command: "version" });
+  assert.deepEqual(parseCliArgs(["capabilities"], { cwd, env: {} }), {
+    command: "capabilities",
+    json: false,
+  });
+  assert.deepEqual(parseCliArgs(["capabilities", "--json"], { cwd, env: {} }), {
+    command: "capabilities",
+    json: true,
+  });
+  assert.deepEqual(parseCliArgs(["--capabilities"], { cwd, env: {} }), {
+    command: "capabilities",
+    json: false,
+  });
+  assert.deepEqual(parseCliArgs(["capabilities", "--help"], { cwd, env: {} }), { command: "help" });
+  assert.throws(
+    () => parseCliArgs(["capabilities", "--bogus"], { cwd, env: {} }),
+    (error) => error instanceof CliError && /Unknown capabilities option: --bogus/.test(error.message),
+  );
 
   const withAudit = parseCliArgs(
     ["--project", "game", "--bridge-scene", "res://Bridge.tscn", "--strict-audit"],
@@ -917,6 +941,11 @@ test("install-addon copies the addon, refuses overwrite and supports force", () 
   const projectDir = tempDir("gap-install-");
   writeFileSync(join(projectDir, "project.godot"), "config_version=5\n");
   const result = installAddon({ projectDir, force: false });
+  const installedManifest = JSON.parse(
+    readFileSync(join(projectDir, "addons", "agent_play", ADDON_MANIFEST_FILE), "utf8"),
+  );
+  assert.equal(installedManifest.runtime, RUNTIME_KIND);
+  assert.deepEqual(installedManifest.features, RUNTIME_FEATURES.map((feature) => feature.id));
   assert.equal(result.target, join(projectDir, "addons", "agent_play"));
   assert.match(formatInstallInstructions(result), /requires Godot 4\.3\+/);
   assert.ok(existsSync(join(result.target, "agent_play_bridge.gd")));
@@ -1072,6 +1101,36 @@ test("buildTools works without policies and reports the missing default", () => 
   assert.equal(runUntil.inputSchema.properties.options, undefined);
   assert.match(runUntil.description, /No policies declared\./);
   assert.match(runUntil.description, /No default policy\./);
+});
+
+test("capabilities expose package, protocol and runtime feature identifiers", () => {
+  const capabilities = getCapabilities();
+  assert.equal(capabilities.name, SERVER_NAME);
+  assert.equal(capabilities.version, SERVER_VERSION);
+  assert.equal(capabilities.protocolVersion, PROTOCOL_VERSION);
+  assert.equal(capabilities.replaySchemaVersion, REPLAY_SCHEMA_VERSION);
+  assert.equal(capabilities.oldestReplaySchemaVersion, OLDEST_REPLAY_SCHEMA_VERSION);
+  assert.equal(capabilities.runtime, RUNTIME_KIND);
+  assert.deepEqual(capabilities.features, RUNTIME_FEATURES.map((feature) => feature.id));
+  for (const feature of ["choices", "maxTicks", "policyOptions", "bundledRuntime"]) {
+    assert.ok(capabilities.features.includes(feature), `missing capability ${feature}`);
+  }
+  assert.equal(new Set(capabilities.features).size, capabilities.features.length);
+  for (const entry of RUNTIME_FEATURES) {
+    assert.match(entry.since, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+  }
+  assert.deepEqual(buildCapabilities({ runtime: "custom", features: ["choices"], version: "9.9.9" }), {
+    name: SERVER_NAME,
+    version: "9.9.9",
+    protocolVersion: PROTOCOL_VERSION,
+    replaySchemaVersion: REPLAY_SCHEMA_VERSION,
+    oldestReplaySchemaVersion: OLDEST_REPLAY_SCHEMA_VERSION,
+    runtime: "custom",
+    features: ["choices"],
+  });
+  const text = formatCapabilitiesInstructions(capabilities);
+  assert.match(text, /godot-agent-play 0\.1\.1/);
+  assert.match(text, /Features \(4\): choices, maxTicks, policyOptions, bundledRuntime/);
 });
 
 test("package manifest names the CLI and protocol constants stay aligned", () => {
@@ -2148,6 +2207,11 @@ test("npm tarball ships only runtime files and installs a working CLI", () => {
   const version = spawnSync(process.execPath, [cliPath, "--version"], { encoding: "utf8" });
   assert.equal(version.status, 0, version.stderr);
   assert.equal(version.stdout.trim(), SERVER_VERSION);
+  const capabilities = spawnSync(process.execPath, [cliPath, "capabilities", "--json"], {
+    encoding: "utf8",
+  });
+  assert.equal(capabilities.status, 0, capabilities.stderr);
+  assert.deepEqual(JSON.parse(capabilities.stdout), getCapabilities());
   const help = spawnSync(process.execPath, [cliPath, "--help"], { encoding: "utf8" });
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /headless deterministic agent play/);
@@ -3595,6 +3659,8 @@ test("runDoctor succeeds with a valid bridge manifest and formats tools, policie
   let bridgeClosed = false;
   let receivedOptions = null;
   const fakeBridge = {
+    runtimeKind: "gdscript",
+    features: RUNTIME_FEATURES.map((feature) => feature.id),
     request: async (command) => {
       assert.equal(command, "manifest");
       return { manifest: FIXTURE_MANIFEST };
@@ -3625,6 +3691,9 @@ test("runDoctor succeeds with a valid bridge manifest and formats tools, policie
   assert.equal(result.ok, true);
   assert.equal(result.command, "doctor");
   assert.equal(result.mode, "adapter");
+  assert.deepEqual(result.capabilities, buildCapabilities());
+  assert.equal(result.bridge.runtime, RUNTIME_KIND);
+  assert.deepEqual(result.bridge.features, RUNTIME_FEATURES.map((feature) => feature.id));
   assert.equal(bridgeClosed, true);
   assert.equal(receivedOptions.adapterPath, "res://AgentPlay/GameAdapter.gd");
   assert.equal(result.summary.fail, 0);
@@ -3655,6 +3724,9 @@ test("runDoctor succeeds with a valid bridge manifest and formats tools, policie
   const report = formatDoctorReport(result);
   assert.match(report, /\[ok\]   Node\.js:/);
   assert.match(report, /\[warn\] Export presets:/);
+  assert.match(report, /Capabilities:/);
+  assert.match(report, new RegExp(`Features \\(${RUNTIME_FEATURES.length}\\): choices, maxTicks`));
+  assert.match(report, /Runtime: gdscript, features \(4\): choices, maxTicks/);
   assert.match(report, /Tools \(7\): reset, observe, step/);
   assert.match(report, /Policies \(2\): chase_attack, idle/);
   assert.match(report, /Scenarios \(1\): idle-2s/);
@@ -4216,6 +4288,7 @@ test("JSON-RPC error surfaces cover malformed lines, invalid requests, notificat
     assert.equal(initDefault.result.protocolVersion, "2025-06-18");
     assert.equal(initDefault.result.serverInfo.name, SERVER_NAME);
     assert.equal(initDefault.result.serverInfo.version, SERVER_VERSION);
+    assert.deepEqual(initDefault.result.capabilities.experimental["godot-agent-play"], getCapabilities());
     const initRequested = await sendServerLine(server, {
       jsonrpc: "2.0",
       id: "init-string",

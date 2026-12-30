@@ -98,7 +98,10 @@ working Godot 4.3+ executable.
   server, tests and [protocol.md](protocol.md) together; see [Versioning](protocol.md#versioning)
   and [Releases and versioning](#releases-and-versioning). Additive optional fields (such as the
   choice protocol's observation `choices`/action `choice` and `run_until` `maxTicks`) stay within
-  `protocolVersion: 1` and replay `schemaVersion: 2`.
+  `protocolVersion: 1` and replay `schemaVersion: 2`. Register each new additive runtime feature in
+  `RUNTIME_FEATURES` (`mcp-server/src/protocol.js`, with its first package version) and
+  `FEATURE_IDS` (`addons/agent_play/agent_play_protocol.gd`) so `capabilities`, MCP `initialize`,
+  `doctor` and the bridge ready handshake advertise it.
 - **Godot-owned files.** Never edit `*.tscn`, `*.tres`, `project.godot`, `*.import`, `*.cfg` or
   `.godot/` by hand, by patch or by script. Scene and resource changes belong in the Godot editor
   (use an editor MCP tool when one is connected); otherwise stop and give exact editor steps.

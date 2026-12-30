@@ -85,8 +85,15 @@ you tested against:
 
 ```powershell
 npx -y godot-agent-play@X.Y.Z --version
+npx -y godot-agent-play@X.Y.Z capabilities --json
 npx -y godot-agent-play@X.Y.Z init --project C:\path\to\your\game --client copilot
 ```
+
+`capabilities` prints the package version, protocol, runtime kind and supported runtime feature
+identifiers (`choices`, `maxTicks`, `policyOptions`, `bundledRuntime`); the same manifest is in MCP
+`initialize.capabilities.experimental["godot-agent-play"]`, `doctor` and the bridge ready
+handshake. Consumers can check the identifiers they rely on before launching a run; see
+[protocol versioning](docs/protocol.md#versioning).
 
 Or install it globally with `npm install -g godot-agent-play@X.Y.Z` and use `godot-agent-play ...`.
 To use the GDScript runtime from the editor, install **Agent Play: Test your game!** from the

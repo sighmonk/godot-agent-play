@@ -40,11 +40,13 @@ same way.
 Startup output:
 
 ```json
-{"ready":true,"protocolVersion":1}
-{"ready":true,"protocolVersion":1,"warnings":[{"code":"adapter_not_pausable","message":"..."}]}
+{"ready":true,"protocolVersion":1,"runtime":"gdscript","features":["choices","maxTicks","policyOptions","bundledRuntime"]}
+{"ready":true,"protocolVersion":1,"runtime":"gdscript","features":["choices","maxTicks","policyOptions","bundledRuntime"],"warnings":[{"code":"adapter_not_pausable","message":"..."}]}
 ```
 
-The optional `warnings` array is present when the startup determinism audit finds issues (see
+`runtime` identifies the runtime kind (`gdscript`) and `features` lists the additive runtime feature
+identifiers supported by this checkout. The optional `warnings` array is present when the startup
+determinism audit finds issues (see
 [Determinism audit and verify-replay](#determinism-audit-and-verify-replay)). On startup failure
 (missing adapter, invalid adapter script, invalid manifest, unsupported engine older than 4.3, or
 strict-audit warnings) the bridge writes `{"ready":false,"error":"..."}` and exits with code 1.
@@ -458,8 +460,22 @@ Two independent version axes are in use:
 
 - **Package version** (`MAJOR.MINOR.PATCH` in `package.json` and `SERVER_VERSION` in
   `mcp-server/src/protocol.js`, kept in sync) follows SemVer and identifies the release you pin from
-  GitHub Releases. `godot-agent-play --version` and MCP `initialize.serverInfo.version` report it
-  without the tag's `v` prefix.
+  GitHub Releases. `godot-agent-play --version`, `godot-agent-play capabilities`, MCP
+  `initialize.serverInfo.version` and MCP
+  `initialize.capabilities.experimental["godot-agent-play"].version` report it without the tag's
+  `v` prefix.
+- **Runtime capabilities** are exposed without launching Godot by
+  `godot-agent-play capabilities [--json]` and the exported `getCapabilities()` helper in
+  `mcp-server/src/capabilities.js`, in the MCP `initialize` response under
+  `capabilities.experimental["godot-agent-play"]`, in `doctor` (`capabilities` plus
+  `bridge.runtime`/`bridge.features`), and in the bridge ready handshake (`runtime` and
+  `features`). The manifest has `version`, `protocolVersion`, `replaySchemaVersion`,
+  `oldestReplaySchemaVersion`, `runtime` and a stable `features` array of identifiers such as
+  `choices`, `maxTicks`, `policyOptions` and `bundledRuntime`; consumers check the identifiers
+  they rely on and fail fast when a checkout lacks one. New additive runtime features are
+  registered once in `RUNTIME_FEATURES` (`mcp-server/src/protocol.js`) and `FEATURE_IDS`
+  (`addons/agent_play/agent_play_protocol.gd`) and automatically flow to the CLI, MCP, doctor and
+  bridge handshake.
 - **Compatibility versions** are integers owned by the contract:
   - **`protocolVersion`** is shared by the bridge ready handshake, the manifest and the MCP server.
     The bridge and MCP server both reject a mismatch instead of guessing. Bump it for breaking
@@ -491,6 +507,13 @@ Two independent version axes are in use:
       matching parser in `mcp-server/src/replay.js` in sync, and update `replay-diff` and this
       document together.
     - `godotVersion` is informational only and never causes a compatibility error.
+
+Preflight example from the npm package or a checkout:
+
+```powershell
+npx -y godot-agent-play@X.Y.Z capabilities --json
+node -e "import('./mcp-server/src/capabilities.js').then(({ getCapabilities }) => { const c = getCapabilities(); if (!c.features.includes('choices')) process.exit(1); })"
+```
 
 Package SemVer policy:
 

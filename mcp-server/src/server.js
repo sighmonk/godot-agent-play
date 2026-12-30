@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { AgentPlayBridge } from "./bridge.js";
+import { buildCapabilities } from "./capabilities.js";
 import {
   DEFAULT_MCP_PROTOCOL_VERSION,
   DEFAULT_RUN_UNTIL_TIMEOUT_MS,
@@ -673,7 +674,7 @@ export function createAgentPlayServer(options) {
             : DEFAULT_MCP_PROTOCOL_VERSION;
         return {
           protocolVersion: requested,
-          capabilities: { tools: {} },
+          capabilities: { tools: {}, experimental: { "godot-agent-play": buildCapabilities() } },
           serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
           instructions:
             "Headless deterministic agent play for a Godot game over MCP. Call initialize, then " +

@@ -8,6 +8,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 [versioning policy](docs/protocol.md#versioning) and the
 [release process](docs/development.md#releases-and-versioning).
 
+## [Unreleased]
+
+### Added
+
+- Runtime capability manifest: `godot-agent-play capabilities [--json]` and the exported
+  `getCapabilities()` helper in `mcp-server/src/capabilities.js` report the package version, protocol
+  version, replay schema versions, runtime kind (`gdscript`) and supported feature identifiers
+  (`choices`, `maxTicks`, `policyOptions`, `bundledRuntime`). The same capabilities are in the MCP
+  `initialize` response (`capabilities.experimental["godot-agent-play"]`), `doctor` (`capabilities`
+  plus `bridge.runtime`/`bridge.features`), the bridge ready handshake (`runtime`, `features`) and
+  `agent_play_install.json`. New additive runtime features are registered in `RUNTIME_FEATURES`
+  (`mcp-server/src/protocol.js`) and `FEATURE_IDS` (`addons/agent_play/agent_play_protocol.gd`);
+  docs updated in `README.md`, `docs/protocol.md`, `docs/adapting.md`, `docs/development.md` and the
+  addon README.
+
 ## [0.1.1] - 2026-12-30
 
 ### Added

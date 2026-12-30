@@ -9,6 +9,11 @@ import {
   updateAddon,
   usage,
 } from "../src/cli.js";
+import {
+  formatCapabilities,
+  formatCapabilitiesInstructions,
+  getCapabilities,
+} from "../src/capabilities.js";
 import { buildClientConfig } from "../src/clients.js";
 import { formatDoctorReport, runDoctor } from "../src/doctor.js";
 import { formatInitInstructions, initProject } from "../src/init.js";
@@ -55,6 +60,11 @@ async function main() {
   }
   if (parsed.command === "version") {
     process.stdout.write(`${SERVER_VERSION}\n`);
+    return;
+  }
+  if (parsed.command === "capabilities") {
+    const capabilities = getCapabilities();
+    process.stdout.write(parsed.json ? formatCapabilities(capabilities) : formatCapabilitiesInstructions(capabilities));
     return;
   }
   if (parsed.command === "doctor") {
