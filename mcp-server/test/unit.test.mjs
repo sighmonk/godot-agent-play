@@ -1033,6 +1033,13 @@ test("buildTools exposes the generic tool set driven by the manifest", () => {
   assert.equal(runUntil.inputSchema.properties.options.type, "object");
   assert.equal(runUntil.inputSchema.properties.timeoutMs.minimum, 100);
   assert.equal(runUntil.inputSchema.properties.timeoutMs.maximum, 60000);
+  assert.equal(runUntil.inputSchema.properties.maxTicks.minimum, 1);
+  assert.equal(runUntil.inputSchema.properties.maxTicks.maximum, 7200);
+  assert.match(runUntil.inputSchema.properties.maxTicks.description, /Tick budget/);
+  assert.match(runUntil.inputSchema.properties.maxTicks.description, /outcome 'maxTicks'/);
+  assert.match(runUntil.description, /maxTicks is reached/);
+  assert.match(runUntil.description, /pending options/);
+  assert.match(runUntil.description, /'choice'/);
   assert.deepEqual(runUntil.inputSchema.required, ["condition"]);
   assert.match(runUntil.description, /state \(text: Run state\.\)/);
   assert.match(runUntil.description, /time \(number: Simulated seconds\.\)/);
@@ -1041,7 +1048,11 @@ test("buildTools exposes the generic tool set driven by the manifest", () => {
   assert.match(runUntil.description, /Default policy: chase_attack\./);
 
   assert.match(byName.step.description, /Fields: moveX, moveZ, attack, pause\./);
+  assert.match(byName.step.description, /'choices' array/);
+  assert.match(byName.step.description, /'choice' action field/);
   assert.match(byName.observe.description, /observation schema version 1/);
+  assert.match(byName.observe.description, /'choices' array/);
+  assert.match(byName.list_scenarios.description, /maxTicks/);
   assert.match(byName.save_replay.description, /schemaVersion 2 replay/);
   assert.match(byName.load_replay.description, /schemaVersion 2 checks adapter, protocolVersion/);
   assert.match(byName.load_replay.description, /schemaVersion 1 replays are still accepted/);
@@ -2363,6 +2374,29 @@ test("selectScenarios chooses all or listed scenarios and validates ids", () => 
     selectScenarios(withUnselectable, ["idle-2s"]).map((scenario) => scenario.id),
     ["idle-2s"],
   );
+  const tickBudget = {
+    id: "tick-budget",
+    description: "Tick budget scenario.",
+    seed: 1,
+    policy: "idle",
+    condition: "time >= 2",
+    maxTicks: 600,
+  };
+  const selectedTickBudget = selectScenarios({ ...manifest, scenarios: [tickBudget] }, "all");
+  assert.equal(selectedTickBudget[0].timeoutMs, null);
+  assert.equal(selectedTickBudget[0].maxTicks, 600);
+  assert.throws(
+    () => selectScenarios({ ...manifest, scenarios: [{ ...tickBudget, maxTicks: 7201 }] }, "all"),
+    /maxTicks must be between 1 and 7200/,
+  );
+  assert.throws(
+    () => selectScenarios({ ...manifest, scenarios: [{ ...tickBudget, maxTicks: 0 }] }, "all"),
+    /maxTicks must be between 1 and 7200/,
+  );
+  assert.throws(
+    () => selectScenarios({ ...manifest, scenarios: [{ ...tickBudget, maxTicks: undefined }] }, "all"),
+    /timeoutMs must be between 100 and 60000/,
+  );
 });
 
 test("diffReplayTexts reports the first differing observation or input", () => {
@@ -2549,6 +2583,50 @@ test("runScenarios matches a golden replay and saves the current replay", async 
     timeoutMs: 5000,
     options: { stopDistance: 0.5 },
   });
+});
+
+test("runScenarios passes tick-budget scenarios without a wall-clock timeout", async () => {
+  const options = fakeTestOptions();
+  mkdirSync(options.goldenDir, { recursive: true });
+  const replay = fakeReplay(24301, 2);
+  writeFileSync(join(options.goldenDir, "idle-2s.json"), replay);
+  const tickScenario = {
+    id: "idle-2s",
+    description: "Run a tick-budget scenario.",
+    seed: 24301,
+    policy: "idle",
+    condition: 'time >= 2 or state != "Running"',
+    maxTicks: 600,
+    options: null,
+  };
+  const manifest = { ...FIXTURE_MANIFEST, scenarios: [tickScenario] };
+  const bridge = fakeBridge({
+    manifest,
+    runUntil: { reached: true, outcome: "condition", ticksRun: 2, tick: 2 },
+    replay,
+    verify: { matches: true, firstDifference: null },
+  });
+  const report = await runScenarios({ ...options, bridge });
+  assert.equal(report.ok, true);
+  assert.equal(report.results[0].status, "passed");
+  const runUntilCall = bridge.calls.find((call) => call.command === "run_until");
+  assert.deepEqual(runUntilCall.params, {
+    condition: 'time >= 2 or state != "Running"',
+    policy: "idle",
+    maxTicks: 600,
+  });
+
+  const unreachedOptions = fakeTestOptions();
+  const unreachedBridge = fakeBridge({
+    manifest,
+    runUntil: { reached: false, outcome: "maxTicks", ticksRun: 600, tick: 600 },
+    replay,
+  });
+  const unreached = await runScenarios({ ...unreachedOptions, bridge: unreachedBridge });
+  assert.equal(unreached.ok, false);
+  assert.equal(unreached.results[0].outcome, "maxTicks");
+  assert.equal(unreached.results[0].ticks, 600);
+  assert.match(unreached.results[0].error, /Condition not reached within 600 ticks \(outcome maxTicks, 600 ticks\)/);
 });
 
 test("runScenarios reports missing, tampered and drifted goldens", async () => {
@@ -4402,6 +4480,15 @@ test("tools/call validates arguments and paths before contacting the bridge", as
         `run_until timeoutMs ${JSON.stringify(timeoutMs)}`,
       );
     }
+    const maxTicksError = /'maxTicks' must be an integer between 1 and 7200\./;
+    for (const maxTicks of [0, -1, 7201, 1.5, "600", true, null]) {
+      await expectToolError(
+        "run_until",
+        { condition: "kills >= 1", maxTicks },
+        maxTicksError,
+        `run_until maxTicks ${JSON.stringify(maxTicks)}`,
+      );
+    }
     await expectToolError(
       "run_until",
       { condition: "kills >= 1", trace: "yes" },
@@ -4531,6 +4618,34 @@ test("tools/call validates arguments and paths before contacting the bridge", as
     assert.equal(runUntilDefaults.result.isError, undefined);
     assert.deepEqual(calls.at(-1).params, { condition: "time >= 1", timeoutMs: 10000 });
     assert.equal(calls.at(-1).timeoutMs, 30000);
+
+    const tickBudgetRun = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 61,
+      method: "tools/call",
+      params: { name: "run_until", arguments: { condition: "time >= 1", maxTicks: 12 } },
+    });
+    assert.equal(tickBudgetRun.result.isError, undefined);
+    assert.deepEqual(calls.at(-1).params, { condition: "time >= 1", maxTicks: 12 });
+    assert.equal(calls.at(-1).timeoutMs, 20200);
+
+    const combinedBudgetRun = await sendServerLine(server, {
+      jsonrpc: "2.0",
+      id: 62,
+      method: "tools/call",
+      params: {
+        name: "run_until",
+        arguments: { condition: "time >= 1", timeoutMs: 1500, maxTicks: 7200 },
+      },
+    });
+    assert.equal(combinedBudgetRun.result.isError, undefined);
+    assert.deepEqual(calls.at(-1).params, {
+      condition: "time >= 1",
+      timeoutMs: 1500,
+      maxTicks: 7200,
+    });
+    assert.equal(calls.at(-1).timeoutMs, 140000);
+    assert.equal(combinedBudgetRun.result.structuredContent.outcome, "condition");
 
     const scenarios = await sendServerLine(server, {
       jsonrpc: "2.0",
@@ -5076,6 +5191,36 @@ test("validateManifest rejects malformed manifest edge cases", () => {
       validateManifest(withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], timeoutMs }] })),
     );
   }
+  for (const maxTicks of [0, -1, 7201, 1.5, "600", true]) {
+    assert.throws(
+      () =>
+        validateManifest(
+          withOverrides({
+            scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], timeoutMs: undefined, maxTicks }],
+          }),
+        ),
+      /maxTicks must be between 1 and 7200/,
+    );
+  }
+  for (const maxTicks of [1, 600, 7200]) {
+    assert.doesNotThrow(() =>
+      validateManifest(
+        withOverrides({
+          scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], timeoutMs: undefined, maxTicks }],
+        }),
+      ),
+    );
+    assert.doesNotThrow(() =>
+      validateManifest(
+        withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], maxTicks }] }),
+      ),
+    );
+  }
+  assert.doesNotThrow(() =>
+    validateManifest(
+      withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], timeoutMs: null, maxTicks: 600 }] }),
+    ),
+  );
   for (const options of [[], "x", 5, true]) {
     assert.throws(
       () => validateManifest(withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], options }] })),

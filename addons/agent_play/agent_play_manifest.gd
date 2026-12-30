@@ -7,6 +7,7 @@ extends RefCounted
 const DEFAULT_PROTOCOL_VERSION := 1
 const MIN_TIMEOUT_MS := 100
 const MAX_TIMEOUT_MS := 60000
+const MAX_RUN_UNTIL_TICKS := 7200
 const MAX_SEED := 9007199254740991
 
 var protocol_version := DEFAULT_PROTOCOL_VERSION
@@ -152,8 +153,34 @@ func from_dictionary(source) -> String:
 		var scenario_policy_name := str(scenario_policy)
 		if not policy_names.has(scenario_policy_name.to_lower()):
 			return "Scenario '%s' references unknown policy '%s'." % [scenario_id, scenario_policy_name]
-		var timeout_ms = scenario.get("timeoutMs", null)
-		if not json.is_integer_value(timeout_ms) or int(timeout_ms) < MIN_TIMEOUT_MS or int(timeout_ms) > MAX_TIMEOUT_MS:
+		var timeout_ms = null
+		var raw_timeout_ms = scenario.get("timeoutMs", null)
+		if raw_timeout_ms != null:
+			if (
+				not json.is_integer_value(raw_timeout_ms)
+				or int(raw_timeout_ms) < MIN_TIMEOUT_MS
+				or int(raw_timeout_ms) > MAX_TIMEOUT_MS
+			):
+				return "Scenario '%s' timeoutMs must be between %d and %d." % [
+					scenario_id,
+					MIN_TIMEOUT_MS,
+					MAX_TIMEOUT_MS,
+				]
+			timeout_ms = int(raw_timeout_ms)
+		var max_ticks = null
+		var raw_max_ticks = scenario.get("maxTicks", null)
+		if raw_max_ticks != null:
+			if (
+				not json.is_integer_value(raw_max_ticks)
+				or int(raw_max_ticks) < 1
+				or int(raw_max_ticks) > MAX_RUN_UNTIL_TICKS
+			):
+				return "Scenario '%s' maxTicks must be between 1 and %d." % [
+					scenario_id,
+					MAX_RUN_UNTIL_TICKS,
+				]
+			max_ticks = int(raw_max_ticks)
+		if timeout_ms == null and max_ticks == null:
 			return "Scenario '%s' timeoutMs must be between %d and %d." % [
 				scenario_id,
 				MIN_TIMEOUT_MS,
@@ -181,7 +208,8 @@ func from_dictionary(source) -> String:
 			"seed": int(raw_seed),
 			"policy": scenario_policy_name,
 			"condition": str(raw_condition),
-			"timeout_ms": int(timeout_ms),
+			"timeout_ms": timeout_ms,
+			"max_ticks": max_ticks,
 			"options": options,
 		})
 	return ""
@@ -224,8 +252,11 @@ func scenarios_json() -> String:
 			+ ",\"description\":" + json.quote(str(scenario["description"])) \
 			+ ",\"seed\":" + str(scenario["seed"]) \
 			+ ",\"policy\":" + json.quote(str(scenario["policy"])) \
-			+ ",\"condition\":" + json.quote(str(scenario["condition"])) \
-			+ ",\"timeoutMs\":" + str(scenario["timeout_ms"])
+			+ ",\"condition\":" + json.quote(str(scenario["condition"]))
+		if scenario["timeout_ms"] != null:
+			part += ",\"timeoutMs\":" + str(scenario["timeout_ms"])
+		if scenario["max_ticks"] != null:
+			part += ",\"maxTicks\":" + str(scenario["max_ticks"])
 		if scenario["options"] != null:
 			part += ",\"options\":" + json.encode(scenario["options"])
 		part += "}"

@@ -119,8 +119,11 @@ func _run_policy(manifest, argument_values: Dictionary, adapter, harness) -> voi
 		condition_text = str(scenario["condition"])
 	var default_max_ticks := MAX_STEP_TICKS
 	if scenario != null:
-		var ticks_per_second: int = max(1, Engine.physics_ticks_per_second)
-		default_max_ticks = int(ceil(float(scenario["timeout_ms"]) / 1000.0 * float(ticks_per_second)))
+		if scenario["max_ticks"] != null:
+			default_max_ticks = int(scenario["max_ticks"])
+		else:
+			var ticks_per_second: int = max(1, Engine.physics_ticks_per_second)
+			default_max_ticks = int(ceil(float(scenario["timeout_ms"]) / 1000.0 * float(ticks_per_second)))
 	var max_ticks := default_max_ticks
 	if argument_values.has("ticks"):
 		var ticks_text := str(argument_values["ticks"])
@@ -166,7 +169,10 @@ func _run_policy(manifest, argument_values: Dictionary, adapter, harness) -> voi
 			if met:
 				reached = true
 				break
-		if not bool(adapter.is_run_active()) or not bool(adapter.is_run_running()):
+		var pending_choices := _observation_choices(observation)
+		if not bool(adapter.is_run_active()):
+			break
+		if not bool(adapter.is_run_running()) and pending_choices.is_empty():
 			break
 		if ticks_run >= max_ticks:
 			break
@@ -262,6 +268,14 @@ func _is_digits(text: String) -> bool:
 		if code < 48 or code > 57:
 			return false
 	return true
+
+func _observation_choices(observation) -> Array:
+	if typeof(observation) != TYPE_DICTIONARY:
+		return []
+	var value = observation.get("choices", null)
+	if typeof(value) == TYPE_ARRAY:
+		return value
+	return []
 
 func _print_observation(observation) -> void:
 	var observation_json: String = str(observation["json"])

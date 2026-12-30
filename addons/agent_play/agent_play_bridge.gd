@@ -15,6 +15,7 @@ const MAX_STEP_TICKS := 1200
 const DEFAULT_RUN_UNTIL_TIMEOUT_MS := 10000
 const MIN_RUN_UNTIL_TIMEOUT_MS := 100
 const MAX_RUN_UNTIL_TIMEOUT_MS := 60000
+const MAX_RUN_UNTIL_TICKS := 7200
 const MAX_SAFE_INTEGER := 9007199254740991
 const READ_BUFFER_SIZE := 65536
 const EOF_EMPTY_READS := 8
@@ -470,8 +471,16 @@ func _cmd_run_until(request: Dictionary) -> Dictionary:
 	var timeout_property := _optional_int(request, "timeoutMs")
 	if not bool(timeout_property["ok"]):
 		return timeout_property
+	var max_ticks_property := _optional_int(request, "maxTicks")
+	if not bool(max_ticks_property["ok"]):
+		return max_ticks_property
+	var max_ticks = max_ticks_property["value"]
+	if max_ticks != null and (int(max_ticks) < 1 or int(max_ticks) > MAX_RUN_UNTIL_TICKS):
+		return _fail("'maxTicks' must be between 1 and %d." % MAX_RUN_UNTIL_TICKS)
 	var timeout_ms := DEFAULT_RUN_UNTIL_TIMEOUT_MS if timeout_property["value"] == null else int(timeout_property["value"])
-	if timeout_ms < MIN_RUN_UNTIL_TIMEOUT_MS or timeout_ms > MAX_RUN_UNTIL_TIMEOUT_MS:
+	if timeout_property["value"] == null and max_ticks != null:
+		timeout_ms = -1
+	if timeout_ms >= 0 and (timeout_ms < MIN_RUN_UNTIL_TIMEOUT_MS or timeout_ms > MAX_RUN_UNTIL_TIMEOUT_MS):
 		return _fail("'timeoutMs' must be between %d and %d." % [MIN_RUN_UNTIL_TIMEOUT_MS, MAX_RUN_UNTIL_TIMEOUT_MS])
 	var trace_property := _optional_bool(request, "trace", false)
 	if not bool(trace_property["ok"]):
@@ -487,7 +496,9 @@ func _cmd_run_until(request: Dictionary) -> Dictionary:
 		return _fail("Policy '%s' does not implement decide(observation)." % str(policy_name))
 	var trace_start: int = harness.trace.size()
 	var ticks_per_second: int = max(1, Engine.physics_ticks_per_second)
-	var tick_limit := int(ceil(float(timeout_ms) / 1000.0 * float(ticks_per_second))) + 2
+	var tick_limit := -1
+	if timeout_ms >= 0:
+		tick_limit = int(ceil(float(timeout_ms) / 1000.0 * float(ticks_per_second))) + 2
 	var start_ms := Time.get_ticks_msec()
 	var observation = harness.observe()
 	var ticks_run := 0
@@ -501,10 +512,19 @@ func _cmd_run_until(request: Dictionary) -> Dictionary:
 			reached = true
 			outcome = "condition"
 			break
-		if not bool(_adapter.is_run_running()):
+		var pending_choices := _observation_choices(observation)
+		if not bool(_adapter.is_run_active()):
 			outcome = "halted"
 			break
-		if ticks_run >= tick_limit or (Time.get_ticks_msec() - start_ms) >= timeout_ms:
+		if not bool(_adapter.is_run_running()) and pending_choices.is_empty():
+			outcome = "halted"
+			break
+		if max_ticks != null and ticks_run >= int(max_ticks):
+			outcome = "maxTicks"
+			break
+		if timeout_ms >= 0 and (
+			ticks_run >= tick_limit or (Time.get_ticks_msec() - start_ms) >= timeout_ms
+		):
 			outcome = "timeout"
 			break
 		var action_value = policy.decide(observation)
@@ -535,6 +555,14 @@ func _cmd_run_until(request: Dictionary) -> Dictionary:
 	if include_trace:
 		_append_trace(parts, harness, trace_start)
 	return _ok(",".join(parts))
+
+func _observation_choices(observation) -> Array:
+	if typeof(observation) != TYPE_DICTIONARY:
+		return []
+	var value = observation.get("choices", null)
+	if typeof(value) == TYPE_ARRAY:
+		return value
+	return []
 
 func _cmd_replay() -> Dictionary:
 	var harness = _require_running()

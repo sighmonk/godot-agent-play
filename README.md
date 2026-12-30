@@ -49,7 +49,10 @@ replay format and local MCP server are generic and work the same for every game.
   gameplay nodes, step fixed physics ticks and speak a line protocol over stdin/stdout.
 - **Local MCP server** — dependency-free Node 22+ stdio server exposing `reset`, `observe`, `step`,
   `run_until`, `list_scenarios`, `save_replay` and `load_replay`, with tool schemas generated from
-  your manifest.
+  your manifest. Observations can expose pending modal `choices` (answered with an action `choice`
+  by index or id so runs continue past level-up drafts), and `run_until` accepts a deterministic
+  `maxTicks` tick budget alongside or instead of the wall-clock `timeoutMs` while reporting
+  `ticksRun` and `elapsedMs`.
 - **Deterministic replays** — self-describing `schemaVersion` 2 replays record adapter, protocol,
   observation-schema and manifest-hash metadata alongside the seed, normalized per-tick actions and
   canonical observation trace; `load_replay` checks the metadata and compares byte-for-byte, and
@@ -102,8 +105,9 @@ node mcp-server/bin/godot-agent-play.js --project . --adapter res://Fixture/Fixt
 ```
 
 The demo drives the reference fixture over MCP and verifies a replay byte-for-byte; the `test`
-command runs both fixture scenarios against the checked-in golden replays. The last command starts
-the MCP stdio server and waits for JSON-RPC input. Ready-to-paste configs for VS Code Copilot,
+command runs all three fixture scenarios (including `first-draft`, which answers a level-up draft
+under a `maxTicks` budget) against the checked-in golden replays. The last command starts the MCP
+stdio server and waits for JSON-RPC input. Ready-to-paste configs for VS Code Copilot,
 Claude Code, Claude Desktop, Codex CLI, Cursor, Windsurf, Cline and generic stdio clients are in
 [docs/clients.md](docs/clients.md).
 

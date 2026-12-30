@@ -34,7 +34,7 @@ func _run() -> void:
 	await process_frame
 	await _run_checks()
 	if _failures.is_empty():
-		print("[FixtureSandbox] PASS adapter harness policies conditions replay repeated10 audit")
+		print("[FixtureSandbox] PASS adapter harness policies choices conditions replay repeated10 audit")
 		quit(0)
 	else:
 		for failure in _failures:
@@ -52,7 +52,7 @@ func _run_checks() -> void:
 	var manifest_error: String = manifest.from_dictionary(adapter.get_manifest())
 	check(manifest_error == "", "fixture manifest valid: " + manifest_error)
 	check(manifest.name == "fixture", "manifest name")
-	check(manifest.scenarios.size() == 2, "manifest scenarios")
+	check(manifest.scenarios.size() == 3, "manifest scenarios")
 	check(harness.audit_warnings.is_empty(), "reference adapter audit clean: " + str(harness.audit_warnings))
 	check(harness.audit_adapter().is_empty(), "reference adapter audit_adapter clean")
 	await _verify_audit()
@@ -129,8 +129,11 @@ func _run_checks() -> void:
 	await _verify_policy_view(harness, adapter)
 	await _verify_replay_round_trip(harness, adapter, manifest)
 	await _verify_repeated_runs(harness, adapter)
+	await _verify_choices(harness, adapter, manifest)
+	await _verify_choice_validation()
 	await _verify_scenario(harness, adapter, manifest, "idle-2s")
 	await _verify_scenario(harness, adapter, manifest, "first-kill")
+	await _verify_scenario(harness, adapter, manifest, "first-draft")
 	_verify_conditions(manifest)
 	_verify_core_rules(manifest)
 	_verify_fuzz(adapter, manifest)
@@ -382,7 +385,10 @@ func _verify_replay_round_trip(harness, adapter, manifest) -> void:
 	if typeof(parsed_metadata) == TYPE_DICTIONARY:
 		check(str(parsed_metadata.get("adapter", "")) == "fixture", "replay metadata adapter")
 		check(int(parsed_metadata.get("protocolVersion", 0)) == 1, "replay metadata protocolVersion")
-		check(int(parsed_metadata.get("observationSchemaVersion", 0)) == 1, "replay metadata observationSchemaVersion")
+		check(
+			int(parsed_metadata.get("observationSchemaVersion", 0)) == manifest.observation_schema_version,
+			"replay metadata observationSchemaVersion"
+		)
 		check(str(parsed_metadata.get("manifestHash", "")) == str(metadata["manifestHash"]), "replay metadata manifestHash")
 		check(str(parsed_metadata.get("godotVersion", "")) == str(metadata["godotVersion"]), "replay metadata godotVersion")
 	harness.stop()
@@ -397,6 +403,196 @@ func _verify_replay_round_trip(harness, adapter, manifest) -> void:
 	check(matches, "replay verification matches")
 	check(float(harness.observe()["numbers"]["kills"]) >= 1.0, "replay reached kill")
 	harness.stop()
+
+func _verify_choices(harness, adapter, manifest) -> void:
+	check(
+		str(adapter.normalize_action("{\"choice\":0}").get("value", "")) \
+			== "{\"moveX\":0,\"moveZ\":0,\"attack\":false,\"pause\":false,\"choice\":\"power\"}",
+		"normalize draft choice by index"
+	)
+	check(
+		str(adapter.normalize_action("{\"choice\":\"rapid\"}").get("value", "")) \
+			== "{\"moveX\":0,\"moveZ\":0,\"attack\":false,\"pause\":false,\"choice\":\"rapid\"}",
+		"normalize draft choice by id"
+	)
+	for invalid_choice in ["{\"choice\":2}", "{\"choice\":-1}", "{\"choice\":\"bogus\"}", "{\"choice\":true}", "{\"choice\":null}"]:
+		var rejected: Dictionary = adapter.normalize_action(invalid_choice)
+		check(not bool(rejected.get("ok", true)), "reject invalid draft choice: " + invalid_choice)
+
+	check(harness.start(24301) == "", "start choice run")
+	var policy_result: Dictionary = adapter.create_policy("chase_attack", null)
+	check(bool(policy_result.get("ok", false)), "choice policy created")
+	var policy = policy_result["value"]
+	var observation = harness.observe()
+	var steps := 0
+	while steps < 120 and _choice_list(observation).is_empty():
+		var normalized: Dictionary = adapter.normalize_action(policy.decide(observation))
+		if not bool(normalized.get("ok", false)):
+			check(false, "choice run action normalizes: " + str(normalized.get("error", "")))
+			harness.stop()
+			return
+		var action_text := str(normalized["value"])
+		observation = await harness.step_action(action_text)
+		if observation == null:
+			check(false, "choice run step: " + harness.last_error)
+			harness.stop()
+			return
+		steps += 1
+	check(steps < 120, "choice run reached draft")
+	var choices := _choice_list(observation)
+	check(choices.size() == 2, "draft exposes two choices: " + str(choices))
+	check(str(observation["json"]).contains("\"choices\":"), "choices in canonical observation json")
+	check(str(observation["texts"].get("state", "")) == "Draft", "draft state exposed")
+	check(not bool(adapter.is_run_running()), "draft pauses run running gate")
+	check(bool(adapter.is_run_active()), "draft keeps run active")
+
+	var missing_choice := str(adapter.normalize_action(adapter.format_action(0, 0, false, false))["value"])
+	var missing_observation = await harness.step_action(missing_choice)
+	check(missing_observation != null, "action without choice leaves the draft pending: " + harness.last_error)
+	if missing_observation != null:
+		check(_choice_list(missing_observation).size() == 2, "draft choices remain without a pick")
+		check(str(missing_observation["texts"].get("state", "")) == "Draft", "draft state remains without a pick")
+		check(
+			float(missing_observation["numbers"]["time"]) == float(observation["numbers"]["time"]),
+			"simulation time stays frozen during a pending draft"
+		)
+		check(harness.tick == steps + 1, "timed-out draft action advances only the harness tick")
+		observation = missing_observation
+		steps += 1
+
+	var id_choice := str(adapter.normalize_action(adapter.format_action(0, 0, false, false, "rapid"))["value"])
+	check(id_choice.ends_with(",\"choice\":\"rapid\"}"), "canonical id choice action: " + id_choice)
+	observation = await harness.step_action(id_choice)
+	check(observation != null, "choose by id completes step: " + harness.last_error)
+	if observation != null:
+		check(_choice_list(observation).is_empty(), "choice cleared after pick")
+		check(str(observation["texts"].get("state", "")) == "Running", "run resumes after draft pick")
+	check(bool(adapter.is_run_running()), "adapter resumes running after draft pick")
+	harness.stop()
+
+	check(harness.start(24301) == "", "start choice index run")
+	observation = harness.observe()
+	steps = 0
+	while steps < 120 and _choice_list(observation).is_empty():
+		var normalized_move: Dictionary = adapter.normalize_action(policy.decide(observation))
+		observation = await harness.step_action(str(normalized_move["value"]))
+		if observation == null:
+			check(false, "choice index run step: " + harness.last_error)
+			harness.stop()
+			return
+		steps += 1
+	check(not _choice_list(observation).is_empty(), "choice index run reached draft")
+	var index_choice := str(adapter.normalize_action("{\"choice\":0}")["value"])
+	observation = await harness.step_action(index_choice)
+	check(observation != null, "choose by index completes step: " + harness.last_error)
+	if observation != null:
+		check(_choice_list(observation).is_empty(), "index choice cleared after pick")
+		check(str(observation["texts"].get("state", "")) == "Running", "run resumes after index pick")
+	harness.stop()
+
+	check(harness.start(24301) == "", "start choice replay run")
+	var replay_inputs := PackedStringArray()
+	var replay_obs = harness.observe()
+	steps = 0
+	while steps < 120 and _choice_list(replay_obs).is_empty():
+		var chase: Dictionary = adapter.normalize_action(policy.decide(replay_obs))
+		replay_obs = await harness.step_action(str(chase["value"]))
+		if replay_obs == null:
+			break
+		replay_inputs.append(str(chase["value"]))
+		steps += 1
+	var choice_action := str(adapter.normalize_action(adapter.format_action(0, 0, false, false, 0))["value"])
+	replay_obs = await harness.step_action(choice_action)
+	check(replay_obs != null, "choice replay pick step: " + harness.last_error)
+	if replay_obs != null:
+		replay_inputs.append(choice_action)
+		var metadata := _replay_metadata(manifest)
+		var replay_result: Dictionary = _replay_format.build(
+			harness.seed_value,
+			replay_inputs,
+			harness.trace.duplicate(),
+			metadata
+		)
+		check(bool(replay_result["ok"]), "choice replay builds: " + str(replay_result.get("error", "")))
+		if bool(replay_result["ok"]):
+			var parsed: Dictionary = _replay_format.parse(str(replay_result["replay"]))
+			check(bool(parsed["ok"]), "choice replay parses: " + str(parsed.get("error", "")))
+			if bool(parsed["ok"]):
+				check(str(parsed["observations"][steps]).contains("\"choices\":"), "choice replay stores pending choices")
+				check(str(parsed["inputs"][steps]).contains("\"choice\":\"power\""), "choice replay stores normalized choice")
+				harness.stop()
+				check(harness.start(int(parsed["seed"])) == "", "start choice replay verify run")
+				await harness.step_actions(parsed["inputs"])
+				check(
+					harness.trace.size() == parsed["observations"].size()
+					and _trace_matches(harness.trace, parsed["observations"]),
+					"choice replay verifies byte-exact"
+				)
+	harness.stop()
+
+	check(harness.start(24301) == "", "start unexpected choice run")
+	var unexpected = await harness.step_action(index_choice)
+	check(unexpected == null, "choice action rejected when no choice is pending")
+	check(harness.last_error.contains("No choice is pending"), "unexpected choice error: " + harness.last_error)
+	harness.stop()
+
+func _choice_list(observation) -> Array:
+	if observation == null or typeof(observation) != TYPE_DICTIONARY:
+		return []
+	var value = observation.get("choices", null)
+	return value if typeof(value) == TYPE_ARRAY else []
+
+func _verify_choice_validation() -> void:
+	var probe := ChoicesProbeAdapter.new()
+	probe.name = "ChoicesProbe"
+	root.add_child(probe)
+	var probe_harness = _harness_script.new()
+	probe_harness.name = "ChoicesProbeHarness"
+	probe_harness.record_trace = false
+	root.add_child(probe_harness)
+	probe_harness.configure(probe)
+	for invalid_json in [
+		"{\"choices\":\"nope\"}",
+		"{\"choices\":[{}]}",
+		"{\"choices\":[{\"id\":\"\"}]}",
+		"{\"choices\":[{\"id\":\"a\"},{\"id\":\"a\"}]}",
+		"{\"choices\":[{\"id\":\"a\",\"label\":5}]}",
+		"{\"choices\":[{\"id\":true}]}",
+	]:
+		probe.json_text = invalid_json
+		var error: String = probe_harness.start(1)
+		check(
+			error.contains("invalid observation"),
+			"malformed observation choices rejected: " + invalid_json + " -> " + error
+		)
+		if probe_harness.is_running():
+			probe_harness.stop()
+	probe.json_text = "{\"tick\":0,\"note\":\"choices\",\"choices\":[{\"id\":\"a\"},{\"id\":\"b\",\"label\":\"Bee\"}]}"
+	check(probe_harness.start(1) == "", "choice probe starts: " + probe_harness.last_error)
+	var observed = probe_harness.observe()
+	check(_choice_list(observed).size() == 2, "choice probe extracts choices")
+	check(
+		str(observed["choices"][1].get("label", "")) == "Bee",
+		"choice probe normalizes options"
+	)
+	for invalid_action in ["{\"choice\":\"c\"}", "{\"choice\":2}", "{\"choice\":-1}", "{\"choice\":true}"]:
+		var rejected = await probe_harness.step_action(invalid_action)
+		check(rejected == null, "invalid pending choice action rejected: " + invalid_action)
+		check(probe_harness.last_error != "", "invalid pending choice sets error: " + invalid_action)
+		check(probe_harness.tick == 0, "invalid pending choice leaves tick: " + invalid_action)
+	var picked = await probe_harness.step_action("{\"choice\":1}")
+	check(picked != null, "valid pending choice index accepted: " + probe_harness.last_error)
+	check(probe_harness.tick == 1, "valid choice action advances tick")
+	probe_harness.stop()
+	probe.json_text = "{\"tick\":0,\"choices\":[]}"
+	check(probe_harness.start(1) == "", "empty choice probe starts: " + probe_harness.last_error)
+	var no_pending = await probe_harness.step_action("{\"choice\":\"a\"}")
+	check(no_pending == null, "choice action rejected when choices are empty")
+	check(probe_harness.last_error.contains("No choice is pending"), "empty choices error: " + probe_harness.last_error)
+	probe_harness.stop()
+	root.remove_child(probe_harness)
+	probe_harness.queue_free()
+	await process_frame
 
 func _verify_repeated_runs(harness, adapter) -> void:
 	var inputs := PackedStringArray()
@@ -438,12 +634,21 @@ func _verify_scenario(harness, adapter, manifest, scenario_id: String) -> void:
 	var ticks := 0
 	var reached := false
 	var ticks_per_second: int = max(1, Engine.physics_ticks_per_second)
-	var limit := int(ceil(float(scenario["timeout_ms"]) / 1000.0 * float(ticks_per_second)))
+	var has_tick_budget: bool = scenario["max_ticks"] != null
+	var limit := 0
+	if has_tick_budget:
+		limit = int(scenario["max_ticks"])
+	else:
+		limit = int(ceil(float(scenario["timeout_ms"]) / 1000.0 * float(ticks_per_second)))
 	while ticks <= limit:
 		var met: bool = condition.evaluate(observation)
 		check(condition.error_message == "", "scenario condition evaluates: " + scenario_id)
 		if met:
 			reached = true
+			break
+		if not bool(adapter.is_run_active()):
+			break
+		if not bool(adapter.is_run_running()) and _choice_list(observation).is_empty():
 			break
 		var normalized: Dictionary = adapter.normalize_action(policy.decide(observation))
 		if not bool(normalized.get("ok", false)):
@@ -455,9 +660,14 @@ func _verify_scenario(harness, adapter, manifest, scenario_id: String) -> void:
 			break
 		ticks += 1
 	check(reached, "scenario reached: " + scenario_id)
-	check(ticks < limit, "scenario within timeout: " + scenario_id)
+	if has_tick_budget:
+		check(ticks <= limit, "scenario within tick budget: " + scenario_id)
+	else:
+		check(ticks < limit, "scenario within timeout: " + scenario_id)
 	if scenario_id == "first-kill":
 		check(float(observation["numbers"]["kills"]) >= 1.0, "first-kill defeated enemy")
+	if scenario_id == "first-draft":
+		check(float(observation["numbers"]["kills"]) >= 2.0, "first-draft continued past draft")
 	harness.stop()
 
 func _verify_conditions(manifest) -> void:
@@ -505,7 +715,8 @@ func _verify_core_rules(manifest) -> void:
 	var godot_version := str(metadata["godotVersion"])
 	var expected_replay := (
 		"{\"schemaVersion\":2,\"metadata\":{\"adapter\":\"fixture\",\"protocolVersion\":1,"
-		+ "\"observationSchemaVersion\":1,\"manifestHash\":\"" + manifest_hash + "\","
+		+ "\"observationSchemaVersion\":" + str(manifest.observation_schema_version)
+		+ ",\"manifestHash\":\"" + manifest_hash + "\","
 		+ "\"godotVersion\":\"" + godot_version + "\"},\"seed\":7,\"ticks\":1,"
 		+ "\"inputs\":[{\"moveX\":0}],\"observations\":[{\"tick\":0},{\"tick\":1}]}"
 	)
@@ -523,7 +734,7 @@ func _verify_core_rules(manifest) -> void:
 		check(str(reparsed_metadata.get("adapter", "")) == "fixture", "v2 replay metadata adapter")
 		check(int(reparsed_metadata.get("protocolVersion", 0)) == 1, "v2 replay metadata protocolVersion")
 		check(
-			int(reparsed_metadata.get("observationSchemaVersion", 0)) == 1,
+			int(reparsed_metadata.get("observationSchemaVersion", 0)) == manifest.observation_schema_version,
 			"v2 replay metadata observationSchemaVersion"
 		)
 		check(str(reparsed_metadata.get("manifestHash", "")) == manifest_hash, "v2 replay metadata manifestHash")
@@ -1046,6 +1257,25 @@ func _verify_manifest_fuzz(fixture_source: Dictionary) -> void:
 		var source: Dictionary = fixture_source.duplicate(true)
 		source["scenarios"][0]["timeoutMs"] = value
 		_expect_manifest_valid("scenario timeoutMs boundary " + str(value), source)
+	for value in [0, -1, 7201, 1.5, "600", true, INF, NAN]:
+		var source: Dictionary = fixture_source.duplicate(true)
+		source["scenarios"][0]["maxTicks"] = value
+		_expect_manifest_error("scenario maxTicks " + str(value), source, "maxTicks must be between 1 and 7200")
+	for value in [1, 600, 7200]:
+		var source: Dictionary = fixture_source.duplicate(true)
+		source["scenarios"][0]["maxTicks"] = value
+		_expect_manifest_valid("scenario maxTicks boundary " + str(value), source)
+	var tick_only_scenario: Dictionary = fixture_source.duplicate(true)
+	tick_only_scenario["scenarios"][0].erase("timeoutMs")
+	tick_only_scenario["scenarios"][0]["maxTicks"] = 600
+	_expect_manifest_valid("scenario maxTicks without timeoutMs", tick_only_scenario)
+	var missing_limits_scenario: Dictionary = fixture_source.duplicate(true)
+	missing_limits_scenario["scenarios"][0].erase("timeoutMs")
+	_expect_manifest_error("scenario without timeoutMs or maxTicks", missing_limits_scenario, "timeoutMs must be between")
+	var null_timeout_with_ticks: Dictionary = fixture_source.duplicate(true)
+	null_timeout_with_ticks["scenarios"][0]["timeoutMs"] = null
+	null_timeout_with_ticks["scenarios"][0]["maxTicks"] = 600
+	_expect_manifest_valid("scenario null timeoutMs with maxTicks", null_timeout_with_ticks)
 	for value in [null, 5, "", "   "]:
 		var source: Dictionary = fixture_source.duplicate(true)
 		source["scenarios"][0]["condition"] = value
@@ -1783,6 +2013,7 @@ func _mutate_manifest(rng: RandomNumberGenerator, source: Dictionary) -> Diction
 				if scenarios.size() > 0 and typeof(scenarios[0]) == TYPE_DICTIONARY:
 					var scenario: Dictionary = scenarios[0]
 					scenario["timeoutMs"] = rng.randi_range(100, 60000)
+					scenario["maxTicks"] = rng.randi_range(1, 7200)
 					scenario["seed"] = rng.randi_range(0, 100000)
 					scenario["description"] = "Fuzzed scenario"
 			elif tweak == 4:
@@ -1831,7 +2062,7 @@ func _mutate_manifest(rng: RandomNumberGenerator, source: Dictionary) -> Diction
 				var scenario = scenarios_list[rng.randi_range(0, scenarios_list.size() - 1)]
 				if typeof(scenario) == TYPE_DICTIONARY:
 					var field := str(
-						["id", "description", "seed", "policy", "condition", "timeoutMs", "options"][rng.randi_range(0, 6)]
+						["id", "description", "seed", "policy", "condition", "timeoutMs", "maxTicks", "options"][rng.randi_range(0, 7)]
 					)
 					if rng.randi_range(0, 1) == 0:
 						scenario.erase(field)
@@ -1969,6 +2200,34 @@ func _trace_matches(left: PackedStringArray, right: PackedStringArray) -> bool:
 		if left[i] != right[i]:
 			return false
 	return true
+
+class ChoicesProbeAdapter extends Node:
+	var json_text := ""
+	var active := false
+
+	func _ready() -> void:
+		process_mode = Node.PROCESS_MODE_PAUSABLE
+
+	func is_run_active() -> bool:
+		return active
+
+	func is_run_running() -> bool:
+		return active
+
+	func start_run(_seed: int) -> void:
+		active = true
+
+	func stop_run() -> void:
+		active = false
+
+	func release_inputs() -> void:
+		pass
+
+	func apply_action(_action_json: String) -> void:
+		pass
+
+	func observe(_tick: int) -> Dictionary:
+		return {"json": json_text, "numbers": {}, "texts": {}}
 
 func _read_player_z(observation_json: String) -> float:
 	var root = JSON.parse_string(observation_json)

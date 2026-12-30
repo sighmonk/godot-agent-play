@@ -57,7 +57,7 @@ This addon is the GDScript runtime (Godot 4.3+, standard and .NET builds): the h
 
 What you get:
 - Deterministic seeded runs on fixed physics ticks, with the scene tree frozen between calls.
-- Scripted policies and condition-driven run_until with timeouts and per-tick traces.
+- Scripted policies and condition-driven run_until with timeouts or deterministic `maxTicks` budgets, modal `choices`/`choice` draft picks and per-tick traces.
 - Self-describing replays (schemaVersion 2, with adapter, protocol, observation-schema and manifest-hash metadata) and byte-for-byte replay verification; schemaVersion 1 replays remain readable.
 - Determinism audit warnings at startup for process modes, time scale, fixed FPS and gameplay in _process.
 - Optional editor-authored bridge scene and a headless runner.
