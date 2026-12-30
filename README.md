@@ -80,7 +80,7 @@ Requirements: Godot 4.3 or newer (standard or .NET build, 4.8 primary; on Window
 executable) and Node.js 22 or newer. No .NET SDK or addon installation is required.
 
 Run the CLI published on npm without cloning the repository. Pin the release version (`X.Y.Z`, for
-example `0.1.0`; see [Releases](#releases)) so the package matches the protocol and replay format
+example `0.1.1`; see [Releases](#releases)) so the package matches the protocol and replay format
 you tested against:
 
 ```powershell
@@ -175,7 +175,7 @@ replay repeatedly with `npx -y godot-agent-play@X.Y.Z verify-replay <name|path> 
 ## Releases
 
 Pin a tagged release (SemVer) instead of tracking `main`. Replace `X.Y.Z` with the release version
-(for example `0.1.0`). The package is published to npm as `godot-agent-play` with provenance, so
+(for example `0.1.1`). The package is published to npm as `godot-agent-play` with provenance, so
 `npx -y godot-agent-play@X.Y.Z` and `npm install -g godot-agent-play@X.Y.Z` run exactly that pinned
 version:
 
