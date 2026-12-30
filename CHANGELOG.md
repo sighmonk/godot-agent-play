@@ -18,10 +18,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   choices and replays them byte-for-byte (additive within `protocolVersion` 1 and replay
   `schemaVersion` 2). The fixture gains a one-time level-up draft, a `draftChoice` policy option and
   the `first-draft` scenario with a checked-in golden replay.
-- Tick-based run limits: `run_until` accepts an optional `maxTicks` budget (1..7200) alongside or
+- Tick-based run limits: `run_until` accepts an optional `maxTicks` budget (1..36000) alongside or
   instead of `timeoutMs`, stops with `outcome: "maxTicks"` while reporting `ticksRun` and
   `elapsedMs`, and manifest scenarios accept `maxTicks` with or without `timeoutMs`. MCP tool
   schemas, the adapter guide and the protocol docs describe both features.
+- Longer deterministic scenarios: `run_until`/scenario `maxTicks` and replays now support up to
+  36000 ticks (10 simulated minutes at 60 Hz) instead of 7200, so long timeline scenarios run and
+  verify byte-for-byte with fixed ticks; combine long runs with `--fixed-fps 60` fast mode.
 - npm publishing: publish metadata (`keywords`, public `publishConfig`, docs-only package files) and
   a provenance-enabled `publish-npm` release job, with npm trusted-publishing and `NPM_TOKEN`
   setup documented.

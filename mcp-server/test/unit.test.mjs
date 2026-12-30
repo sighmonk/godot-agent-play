@@ -1034,7 +1034,7 @@ test("buildTools exposes the generic tool set driven by the manifest", () => {
   assert.equal(runUntil.inputSchema.properties.timeoutMs.minimum, 100);
   assert.equal(runUntil.inputSchema.properties.timeoutMs.maximum, 60000);
   assert.equal(runUntil.inputSchema.properties.maxTicks.minimum, 1);
-  assert.equal(runUntil.inputSchema.properties.maxTicks.maximum, 7200);
+  assert.equal(runUntil.inputSchema.properties.maxTicks.maximum, 36000);
   assert.match(runUntil.inputSchema.properties.maxTicks.description, /Tick budget/);
   assert.match(runUntil.inputSchema.properties.maxTicks.description, /outcome 'maxTicks'/);
   assert.match(runUntil.description, /maxTicks is reached/);
@@ -2386,12 +2386,16 @@ test("selectScenarios chooses all or listed scenarios and validates ids", () => 
   assert.equal(selectedTickBudget[0].timeoutMs, null);
   assert.equal(selectedTickBudget[0].maxTicks, 600);
   assert.throws(
-    () => selectScenarios({ ...manifest, scenarios: [{ ...tickBudget, maxTicks: 7201 }] }, "all"),
-    /maxTicks must be between 1 and 7200/,
+    () => selectScenarios({ ...manifest, scenarios: [{ ...tickBudget, maxTicks: 36001 }] }, "all"),
+    /maxTicks must be between 1 and 36000/,
   );
   assert.throws(
     () => selectScenarios({ ...manifest, scenarios: [{ ...tickBudget, maxTicks: 0 }] }, "all"),
-    /maxTicks must be between 1 and 7200/,
+    /maxTicks must be between 1 and 36000/,
+  );
+  assert.equal(
+    selectScenarios({ ...manifest, scenarios: [{ ...tickBudget, maxTicks: 36000 }] }, "all")[0].maxTicks,
+    36000,
   );
   assert.throws(
     () => selectScenarios({ ...manifest, scenarios: [{ ...tickBudget, maxTicks: undefined }] }, "all"),
@@ -4480,8 +4484,8 @@ test("tools/call validates arguments and paths before contacting the bridge", as
         `run_until timeoutMs ${JSON.stringify(timeoutMs)}`,
       );
     }
-    const maxTicksError = /'maxTicks' must be an integer between 1 and 7200\./;
-    for (const maxTicks of [0, -1, 7201, 1.5, "600", true, null]) {
+    const maxTicksError = /'maxTicks' must be an integer between 1 and 36000\./;
+    for (const maxTicks of [0, -1, 36001, 1.5, "600", true, null]) {
       await expectToolError(
         "run_until",
         { condition: "kills >= 1", maxTicks },
@@ -4635,16 +4639,16 @@ test("tools/call validates arguments and paths before contacting the bridge", as
       method: "tools/call",
       params: {
         name: "run_until",
-        arguments: { condition: "time >= 1", timeoutMs: 1500, maxTicks: 7200 },
+        arguments: { condition: "time >= 1", timeoutMs: 1500, maxTicks: 36000 },
       },
     });
     assert.equal(combinedBudgetRun.result.isError, undefined);
     assert.deepEqual(calls.at(-1).params, {
       condition: "time >= 1",
       timeoutMs: 1500,
-      maxTicks: 7200,
+      maxTicks: 36000,
     });
-    assert.equal(calls.at(-1).timeoutMs, 140000);
+    assert.equal(calls.at(-1).timeoutMs, 620000);
     assert.equal(combinedBudgetRun.result.structuredContent.outcome, "condition");
 
     const scenarios = await sendServerLine(server, {
@@ -5191,7 +5195,7 @@ test("validateManifest rejects malformed manifest edge cases", () => {
       validateManifest(withOverrides({ scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], timeoutMs }] })),
     );
   }
-  for (const maxTicks of [0, -1, 7201, 1.5, "600", true]) {
+  for (const maxTicks of [0, -1, 36001, 1.5, "600", true]) {
     assert.throws(
       () =>
         validateManifest(
@@ -5199,10 +5203,10 @@ test("validateManifest rejects malformed manifest edge cases", () => {
             scenarios: [{ ...FIXTURE_MANIFEST.scenarios[0], timeoutMs: undefined, maxTicks }],
           }),
         ),
-      /maxTicks must be between 1 and 7200/,
+      /maxTicks must be between 1 and 36000/,
     );
   }
-  for (const maxTicks of [1, 600, 7200]) {
+  for (const maxTicks of [1, 600, 7200, 36000]) {
     assert.doesNotThrow(() =>
       validateManifest(
         withOverrides({
@@ -5257,6 +5261,7 @@ test("benchmark cli parses options and rejects invalid invocations", () => {
   assert.equal(defaults.stepBatches, 2);
   assert.equal(defaults.runUntilTicks, 1800);
   assert.equal(defaults.replayTicks, 7200);
+  assert.equal(parseBenchmarkArgs(["--replay-ticks", "36000"], { cwd, env: {} }).replayTicks, 36000);
   assert.equal(defaults.observeIterations, 100);
   assert.equal(defaults.manifestIterations, 50);
   assert.equal(defaults.realtime, false);
@@ -5324,7 +5329,7 @@ test("benchmark cli parses options and rejects invalid invocations", () => {
     [["--step-ticks", "1201"], /between 1 and 1200/],
     [["--step-batches", "21"], /between 1 and 20/],
     [["--run-until-ticks", "3601"], /between 1 and 3600/],
-    [["--replay-ticks", "7201"], /between 1 and 7200/],
+    [["--replay-ticks", "36001"], /between 1 and 36000/],
     [["--observe-iterations", "0"], /between 1 and 1000/],
     [["--manifest-iterations", "1001"], /between 0 and 1000/],
     [["--seed", "-1"], /non-negative safe integer/],

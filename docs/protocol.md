@@ -77,7 +77,7 @@ or a non-object payload is rejected with `id: null`; a JSON object missing a val
 | `reset` | `seed` non-negative integer | `seed`, `tick` (0), `observation` | Stops any active run first and clears applied inputs |
 | `observe` | none | `seed`, `tick`, `observation` | Requires an active run |
 | `step` | `actions` object or array, optional `ticks` 1..1200, optional `trace` bool | `seed`, `tick`, `ticks`, `observation`, optional `observations` | Array of length >1 requires `ticks` omitted or equal to length; one action repeated `ticks` times; requires an active run |
-| `run_until` | `condition`, optional `policy`, optional `options` object, optional `timeoutMs` 100..60000 (default 10000 when `maxTicks` is omitted), optional `maxTicks` 1..7200, optional `trace` bool | `reached`, `outcome` (`condition`, `halted`, `maxTicks`, `timeout`), `condition`, `policy`, `ticksRun`, `tick`, `elapsedMs`, `observation`, optional `observations` | Requires an active run; missing policy falls back to the manifest `defaultPolicy` |
+| `run_until` | `condition`, optional `policy`, optional `options` object, optional `timeoutMs` 100..60000 (default 10000 when `maxTicks` is omitted), optional `maxTicks` 1..36000, optional `trace` bool | `reached`, `outcome` (`condition`, `halted`, `maxTicks`, `timeout`), `condition`, `policy`, `ticksRun`, `tick`, `elapsedMs`, `observation`, optional `observations` | Requires an active run; missing policy falls back to the manifest `defaultPolicy` |
 | `replay` | none | `schemaVersion` (2), `seed`, `ticks`, `replay` string | Requires an active run; `replay` is the canonical `schemaVersion` 2 replay file text including `metadata` |
 | `replay_verify` | `replay` string | `matches`, `schemaVersion`, `metadata` (object for v2, `null` for v1), `seed`, `ticks`, `observations`, `firstDifference` (`null` or `{tick,expected,actual}`), `observation` | Accepts `schemaVersion` 1 and 2; checks v2 metadata against the active adapter, validates and re-normalizes all inputs before stopping any active run; leaves the run at the replayed state |
 | `audit` | none | `strict` boolean, `warnings` array | Returns the harness determinism audit warnings accumulated so far (`[{code,message}]`, stable order) |
@@ -342,7 +342,7 @@ Envelope fields:
 | `schemaVersion` | integer | `2` when saved by the bridge; `1` replays are still accepted by `replay_verify` and `replay-diff` |
 | `metadata` | object | Required for `schemaVersion` 2; rejected for `schemaVersion` 1 |
 | `seed` | non-negative integer | Run seed |
-| `ticks` | integer | Must equal `inputs.length`; at most 7200 |
+| `ticks` | integer | Must equal `inputs.length`; at most 36000 |
 | `inputs` | array of objects | One normalized action JSON object per tick; may include a `choice` selecting a pending option |
 | `observations` | array of objects | Canonical observation objects for tick 0 and every completed tick; `observations.length == inputs.length + 1`; may include pending `choices` |
 
@@ -435,8 +435,8 @@ node mcp-server/bin/godot-agent-play.js replay-diff a.json b.json --project . --
 | Replay `schemaVersion` | `2` (accepts `1`) |
 | Max step ticks per call | `1200` |
 | `run_until` timeout | `100..60000` ms, default `10000` ms when `maxTicks` is omitted |
-| `run_until` maxTicks | `1..7200` |
-| Max replay ticks | `7200` |
+| `run_until` maxTicks | `1..36000` |
+| Max replay ticks | `36000` |
 | Bridge readiness timeout (MCP server) | `45000` ms |
 | Condition nesting depth | `32` |
 | `replay-diff` detail lines per section | `40` (input ticks detailed: `10`) |
@@ -446,9 +446,11 @@ node mcp-server/bin/godot-agent-play.js replay-diff a.json b.json --project . --
 `ceil(timeoutMs / 1000 * physicsTicksPerSecond) + 2` so wall-clock stalls cannot make a run
 unbounded. `maxTicks` is the deterministic alternative: it counts simulation ticks (`ticksRun`) and
 is independent of wall-clock load; pass it instead of `timeoutMs` (or alongside it) to bound long
-scenarios reproducibly. When `maxTicks` is used without `timeoutMs`, the MCP server scales its
-bridge request timeout from the tick budget; scenarios can declare `maxTicks` in place of
-`timeoutMs`.
+scenarios reproducibly. `maxTicks` and replays allow up to 36000 ticks (10 simulated minutes at
+60 Hz), so long timelines run with fixed ticks; pair runs above a few thousand ticks with fast mode
+(`--fixed-fps 60`) to avoid real-time waits. When `maxTicks` is used without `timeoutMs`, the MCP
+server scales its bridge request timeout from the tick budget; scenarios can declare `maxTicks` in
+place of `timeoutMs`.
 
 ## Versioning
 

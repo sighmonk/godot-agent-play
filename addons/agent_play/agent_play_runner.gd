@@ -8,7 +8,7 @@ extends Node
 ## --options=<json>, --until=<condition>, --ticks=<n>.
 
 const MAX_STEP_TICKS := 1200
-const MAX_REPLAY_TICKS := 7200
+const MAX_RUN_UNTIL_TICKS := 36000
 const MAX_SAFE_INTEGER := 9007199254740991
 const REQUIRED_ADAPTER_METHODS := [
 	"get_manifest",
@@ -128,11 +128,11 @@ func _run_policy(manifest, argument_values: Dictionary, adapter, harness) -> voi
 	if argument_values.has("ticks"):
 		var ticks_text := str(argument_values["ticks"])
 		if not _is_digits(ticks_text) or ticks_text.length() > 9:
-			_fail("'--ticks' must be between 1 and %d." % MAX_REPLAY_TICKS)
+			_fail("'--ticks' must be between 1 and %d." % MAX_RUN_UNTIL_TICKS)
 			return
 		max_ticks = int(ticks_text)
-		if max_ticks < 1 or max_ticks > MAX_REPLAY_TICKS:
-			_fail("'--ticks' must be between 1 and %d." % MAX_REPLAY_TICKS)
+		if max_ticks < 1 or max_ticks > MAX_RUN_UNTIL_TICKS:
+			_fail("'--ticks' must be between 1 and %d." % MAX_RUN_UNTIL_TICKS)
 			return
 	var policy_result = adapter.create_policy(policy_name, options_text)
 	if typeof(policy_result) != TYPE_DICTIONARY:
