@@ -252,12 +252,15 @@ newer) with `id-token: write` and `npm publish --access public --provenance`, so
   `godot-agent-play`, workflow filename `release.yml`, allowing direct `npm publish` (new
   configurations otherwise allow only `npm stage publish`). npm issues short-lived OIDC credentials
   to that exact workflow and generates the provenance attestation automatically; `NPM_TOKEN` can
-  stay unset. The trusted publisher must complete a first successful publish within two days of
-  being created.
+  stay unset. Trusted publishing can only be configured once the package exists on npm, so the
+  first version needs [First publish of a new package](#first-publish-of-a-new-package); the
+  trusted publisher must complete a first successful publish within two days of being created.
 - **Token fallback:** create an npm granular access token with read/write access to
   `godot-agent-play` and save it as the repository secret `NPM_TOKEN`
   (`gh secret set NPM_TOKEN --repo sighmonk/godot-agent-play`). The workflow passes it to the publish
   step as `NODE_AUTH_TOKEN`; `--provenance` still works because the job grants `id-token: write`.
+  npm may stage publishes made with bypass-2FA tokens instead of publishing directly; see the next
+  section.
 
 Prerelease versions (`vX.Y.Z-rc.N`) are published under the `next` dist-tag; stable versions go to
 `latest`. Without either credential `publish-npm` fails after the GitHub Release is created;
@@ -268,6 +271,28 @@ tag or release. Verify a publish with
 `npx -y godot-agent-play@X.Y.Z --version` and `npm view godot-agent-play@X.Y.Z version`; the
 provenance attestation is shown on the npm package page and can be checked with
 `npm audit signatures` in a directory that installed the package.
+
+### First publish of a new package
+
+Trusted publishing can only be configured after the package exists on the npm registry, so the
+first publish needs an interactive 2FA approval:
+
+- **Staged publish (Release workflow):** save a bypass-2FA granular access token as `NPM_TOKEN`
+  and run the Release workflow (with `skip_release` when the GitHub Release already exists). For a
+  new package npm may stage the publish instead of making it live directly: it creates a public
+  `0.0.0-stage` placeholder while the real version awaits review. Approve
+  `godot-agent-play@<version>` with 2FA on npmjs.com in the **Staged Packages** tab, or with
+  `npm stage list` and `npm stage approve <stage-id>`; the approved version is published with the
+  `latest` dist-tag (the `0.0.0-stage` placeholder stays in the version list) and keeps its
+  provenance attestation.
+- **Interactive fallback:** run
+  `npm publish ./godot-agent-play-<version>.tgz --access public` from the downloaded release
+  tarball and enter the 2FA code. This publish has no provenance attestation.
+
+After the first version is live, configure trusted publishing for `release.yml`, remove the
+temporary granular token on npmjs.com under **Access Tokens** and delete the `NPM_TOKEN` secret
+(`gh secret delete NPM_TOKEN --repo sighmonk/godot-agent-play`). A newly created trusted publisher
+expires if its first publish does not succeed within two days.
 
 ### Pinned install and update
 
