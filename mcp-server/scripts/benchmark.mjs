@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Repeatable performance benchmark for godot-agent-play: measures bridge request latency, step
-// batch throughput, run_until policy throughput, replay build/verify throughput at the 7200-tick
-// limit and Node.js memory/GC pressure against the fixture adapter. Node built-ins only.
+// batch throughput, run_until policy throughput, replay build/verify throughput at the default
+// 7200-tick workload and Node.js memory/GC pressure against the fixture adapter. Node built-ins
+// only.
 import { performance } from "node:perf_hooks";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -17,6 +18,7 @@ const RUN_UNTIL_TIMEOUT_MS = 60000;
 const DEFAULT_OBSERVE_ITERATIONS = 100;
 const DEFAULT_MANIFEST_ITERATIONS = 50;
 const MAX_RUN_UNTIL_TICKS = 3600;
+const DEFAULT_REPLAY_TICKS = 7200;
 
 export const SMOKE_THRESHOLDS = {
   stepArrayTps: 50,
@@ -47,7 +49,7 @@ export function usage() {
     "  --step-ticks <n>             Ticks per step batch, 1..1200 (default: 1200)",
     "  --step-batches <n>           Step batches per throughput phase, 1..20 (default: 2)",
     "  --run-until-ticks <n>        Ticks for the run_until policy phase, 1..3600 (default: 1800)",
-    "  --replay-ticks <n>           Ticks for replay/replay_verify, 1..7200 (default: 7200)",
+    `  --replay-ticks <n>           Ticks for replay/replay_verify, 1..${MAX_REPLAY_TICKS} (default: ${DEFAULT_REPLAY_TICKS})`,
     "  --observe-iterations <n>     Bridge observe requests for latency, 1..1000 (default: 100)",
     "  --manifest-iterations <n>    Cached manifest requests for latency, 0..1000 (default: 50)",
     "  --smoke                      Enforce generous throughput/latency thresholds (for CI)",
@@ -114,7 +116,7 @@ export function parseBenchmarkArgs(argv, options = {}) {
     stepTicks: MAX_STEP_TICKS,
     stepBatches: 2,
     runUntilTicks: DEFAULT_RUN_UNTIL_TICKS,
-    replayTicks: MAX_REPLAY_TICKS,
+    replayTicks: DEFAULT_REPLAY_TICKS,
     observeIterations: DEFAULT_OBSERVE_ITERATIONS,
     manifestIterations: DEFAULT_MANIFEST_ITERATIONS,
     smoke: false,

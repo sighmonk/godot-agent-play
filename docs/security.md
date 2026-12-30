@@ -38,8 +38,8 @@ authentication layer. To report a vulnerability, follow the private process in
 
 ## Input limits and stability
 
-- Fixed maximums (`MAX_STEP_TICKS` 1200, `MAX_REPLAY_TICKS` 7200, `run_until` timeout 100..60000 ms
-  and `maxTicks` 1..7200)
+- Fixed maximums (`MAX_STEP_TICKS` 1200, `MAX_REPLAY_TICKS` 36000, `run_until` timeout 100..60000 ms
+  and `maxTicks` 1..36000)
   bound a single request. Oversized action arrays, replay envelopes and deeply nested conditions or
   JSON are rejected with structured errors before per-entry work.
 - Non-finite numbers are rejected in conditions, bridge action/option payloads and replay

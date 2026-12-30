@@ -1257,11 +1257,11 @@ func _verify_manifest_fuzz(fixture_source: Dictionary) -> void:
 		var source: Dictionary = fixture_source.duplicate(true)
 		source["scenarios"][0]["timeoutMs"] = value
 		_expect_manifest_valid("scenario timeoutMs boundary " + str(value), source)
-	for value in [0, -1, 7201, 1.5, "600", true, INF, NAN]:
+	for value in [0, -1, 36001, 1.5, "600", true, INF, NAN]:
 		var source: Dictionary = fixture_source.duplicate(true)
 		source["scenarios"][0]["maxTicks"] = value
-		_expect_manifest_error("scenario maxTicks " + str(value), source, "maxTicks must be between 1 and 7200")
-	for value in [1, 600, 7200]:
+		_expect_manifest_error("scenario maxTicks " + str(value), source, "maxTicks must be between 1 and 36000")
+	for value in [1, 600, 7200, 36000]:
 		var source: Dictionary = fixture_source.duplicate(true)
 		source["scenarios"][0]["maxTicks"] = value
 		_expect_manifest_valid("scenario maxTicks boundary " + str(value), source)
@@ -1428,31 +1428,31 @@ func _verify_replay_fuzz(manifest) -> void:
 	)
 	var too_many_inputs := PackedStringArray()
 	var too_many_observations := PackedStringArray()
-	for i in range(7201):
+	for i in range(36001):
 		too_many_inputs.append("")
-	for i in range(7202):
+	for i in range(36002):
 		too_many_observations.append("")
 	_expect_replay_error(
 		"oversized build",
 		_replay_format.build(1, too_many_inputs, too_many_observations, metadata),
-		"at most 7200"
+		"at most 36000"
 	)
 	var max_inputs := PackedStringArray()
 	var max_observations := PackedStringArray()
-	for i in range(7200):
+	for i in range(36000):
 		max_inputs.append("{\"a\":0}")
-	for i in range(7201):
+	for i in range(36001):
 		max_observations.append("{}")
 	var max_built: Dictionary = _replay_format.build(0, max_inputs, max_observations, metadata)
-	check(bool(max_built["ok"]), "replay build accepts the 7200 tick limit")
+	check(bool(max_built["ok"]), "replay build accepts the 36000 tick limit")
 	if bool(max_built["ok"]):
 		var max_parsed: Dictionary = _replay_format.parse(str(max_built.get("replay", "")))
 		check(
 			bool(max_parsed["ok"])
 			and int(max_parsed.get("schemaVersion", 0)) == 2
-			and max_parsed.get("inputs", PackedStringArray()).size() == 7200
-			and max_parsed.get("observations", PackedStringArray()).size() == 7201,
-			"replay parse accepts the 7200 tick limit"
+			and max_parsed.get("inputs", PackedStringArray()).size() == 36000
+			and max_parsed.get("observations", PackedStringArray()).size() == 36001,
+			"replay parse accepts the 36000 tick limit"
 		)
 	for text in ["", "   ", "not json", "{", "[]", "\"text\"", "42", "null", "true"]:
 		var parsed: Dictionary = _replay_format.parse(text)
@@ -1616,18 +1616,18 @@ func _verify_replay_fuzz(manifest) -> void:
 	_expect_replay_error("duplicate seed last invalid", _replay_format.parse(duplicate_bad), "seed")
 	var oversized_inputs := PackedStringArray()
 	var oversized_observations := PackedStringArray()
-	for i in range(7201):
+	for i in range(36001):
 		oversized_inputs.append("{}")
-	for i in range(7202):
+	for i in range(36002):
 		oversized_observations.append("{}")
 	var oversized_text := (
-		"{\"schemaVersion\":1,\"seed\":1,\"ticks\":7201,\"inputs\":["
+		"{\"schemaVersion\":1,\"seed\":1,\"ticks\":36001,\"inputs\":["
 		+ ",".join(oversized_inputs) + "],\"observations\":[" + ",".join(oversized_observations) + "]}"
 	)
 	var oversized_start := Time.get_ticks_msec()
 	var oversized_result: Dictionary = _replay_format.parse(oversized_text)
 	check(bool(not oversized_result["ok"]), "oversized replay is rejected")
-	check(str(oversized_result.get("error", "")).contains("at most 7200"), "oversized replay error names the limit")
+	check(str(oversized_result.get("error", "")).contains("at most 36000"), "oversized replay error names the limit")
 	check(Time.get_ticks_msec() - oversized_start < 2000, "oversized replay rejection stays bounded")
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 0x5EED03
@@ -2013,7 +2013,7 @@ func _mutate_manifest(rng: RandomNumberGenerator, source: Dictionary) -> Diction
 				if scenarios.size() > 0 and typeof(scenarios[0]) == TYPE_DICTIONARY:
 					var scenario: Dictionary = scenarios[0]
 					scenario["timeoutMs"] = rng.randi_range(100, 60000)
-					scenario["maxTicks"] = rng.randi_range(1, 7200)
+					scenario["maxTicks"] = rng.randi_range(1, 36000)
 					scenario["seed"] = rng.randi_range(0, 100000)
 					scenario["description"] = "Fuzzed scenario"
 			elif tweak == 4:
