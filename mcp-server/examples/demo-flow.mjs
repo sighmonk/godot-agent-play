@@ -150,10 +150,12 @@ async function main() {
     if (!firstKill) throw new Error("The fixture manifest declares no 'first-kill' scenario.");
     console.log(
       `list_scenarios: ${scenarioList.scenarios
-        .map(
-          (scenario) =>
-            `${scenario.id} (seed ${scenario.seed}, policy ${scenario.policy}, ${scenario.timeoutMs} ms)`,
-        )
+        .map((scenario) => {
+          const budgets = [];
+          if (scenario.timeoutMs !== undefined) budgets.push(`${scenario.timeoutMs} ms`);
+          if (scenario.maxTicks !== undefined) budgets.push(`${scenario.maxTicks} ticks`);
+          return `${scenario.id} (seed ${scenario.seed}, policy ${scenario.policy}, ${budgets.join(" / ")})`;
+        })
         .join("; ")}`,
     );
 

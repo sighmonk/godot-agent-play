@@ -334,23 +334,25 @@ test("MCP server drives the fixture adapter through the full tool workflow", { t
     assert.equal(stepTool.inputSchema.properties.actions.oneOf.length, 2);
     const runUntilTool = listed.tools.find((tool) => tool.name === "run_until");
     assert.deepEqual(runUntilTool.inputSchema.properties.policy.enum, ["chase_attack", "idle"]);
-    assert.match(runUntilTool.description, /state \(text: Run state: Running or Paused\.\)/);
+    assert.match(runUntilTool.description, /state \(text: Run state: Running, Paused or Draft\.\)/);
     assert.match(runUntilTool.description, /time \(number: Simulated seconds elapsed while running\.\)/);
 
     const scenarioResult = await okTool(client, "list_scenarios");
     assert.deepEqual(
       scenarioResult.scenarios.map((scenario) => scenario.id),
-      ["idle-2s", "first-kill"],
+      ["idle-2s", "first-kill", "first-draft"],
     );
     assert.equal(scenarioResult.scenarios[0].seed, 24301);
     assert.equal(scenarioResult.scenarios[0].policy, "idle");
     assert.equal(scenarioResult.scenarios[1].policy, "chase_attack");
     assert.deepEqual(scenarioResult.scenarios[1].options, { stopDistance: 0.5 });
+    assert.equal(scenarioResult.scenarios[2].maxTicks, 600);
+    assert.deepEqual(scenarioResult.scenarios[2].options, { stopDistance: 0.5, draftChoice: "rapid" });
 
     const reset = await okTool(client, "reset", { seed: 24301 });
     assert.equal(reset.seed, 24301);
     assert.equal(reset.tick, 0);
-    assert.equal(reset.observation.schemaVersion, 1);
+    assert.equal(reset.observation.schemaVersion, 2);
     assert.equal(reset.observation.seed, 24301);
     assert.equal(reset.observation.tick, 0);
     assert.equal(reset.observation.state, "Running");
@@ -438,9 +440,74 @@ test("MCP server drives the fixture adapter through the full tool workflow", { t
     assert.equal(killRun.tick, killRun.ticksRun);
     assert.ok(killRun.observation.kills >= 1);
     assert.equal(killRun.observation.timeSeconds, Math.round((killRun.ticksRun / 60) * 1e6) / 1e6);
+    assert.equal(killRun.observation.state, "Draft");
+    assert.deepEqual(
+      killRun.observation.choices.map((choice) => choice.id),
+      ["power", "rapid"],
+    );
+    assert.deepEqual(killRun.observation.choices[0], { id: "power", label: "Power" });
     assert.ok(Array.isArray(killRun.observations));
     assert.equal(killRun.observations.length, killRun.ticksRun);
     assert.deepEqual(killRun.observations.at(-1), killRun.observation);
+
+    const draftWait = await okTool(client, "step", { actions: { moveZ: 1 } });
+    assert.equal(draftWait.tick, killRun.tick + 1);
+    assert.equal(draftWait.observation.state, "Draft");
+    assert.equal(draftWait.observation.choices.length, 2);
+    assert.equal(draftWait.observation.timeSeconds, killRun.observation.timeSeconds);
+    const draftPick = await okTool(client, "step", { actions: { choice: "rapid" } });
+    assert.equal(draftPick.tick, draftWait.tick + 1);
+    assert.equal(draftPick.observation.state, "Running");
+    assert.equal(draftPick.observation.choices, undefined);
+    assert.equal(draftPick.observation.kills, 1);
+
+    await okTool(client, "reset", { seed: 24301 });
+    const tickBudgetRun = await okTool(client, "run_until", {
+      condition: "time >= 100",
+      policy: "idle",
+      maxTicks: 5,
+    });
+    assert.equal(tickBudgetRun.reached, false);
+    assert.equal(tickBudgetRun.outcome, "maxTicks");
+    assert.equal(tickBudgetRun.ticksRun, 5);
+    assert.equal(tickBudgetRun.tick, 5);
+    assert.ok(Number.isInteger(tickBudgetRun.elapsedMs) && tickBudgetRun.elapsedMs >= 0);
+    assert.equal(tickBudgetRun.observation.timeSeconds, 0.083333);
+
+    await okTool(client, "reset", { seed: 24301 });
+    const combinedBudgetRun = await okTool(client, "run_until", {
+      condition: "time >= 100",
+      policy: "idle",
+      timeoutMs: 5000,
+      maxTicks: 3,
+    });
+    assert.equal(combinedBudgetRun.outcome, "maxTicks");
+    assert.equal(combinedBudgetRun.ticksRun, 3);
+
+    await okTool(client, "reset", { seed: 24301 });
+    const draftRun = await okTool(client, "run_until", {
+      condition: "kills >= 2",
+      options: { stopDistance: 0.5, draftChoice: "rapid" },
+      maxTicks: 600,
+    });
+    assert.equal(draftRun.reached, true);
+    assert.equal(draftRun.outcome, "condition");
+    assert.equal(draftRun.policy, "chase_attack");
+    assert.equal(draftRun.observation.kills, 2);
+    assert.equal(draftRun.observation.state, "Running");
+    assert.equal(draftRun.observation.choices, undefined);
+    const draftSaved = await okTool(client, "save_replay", { name: "draft-run" });
+    assert.equal(draftSaved.seed, 24301);
+    const draftFile = JSON.parse(readFileSync(join(replaysDir, "draft-run.json"), "utf8"));
+    assert.ok(
+      draftFile.observations.some(
+        (entry) => Array.isArray(entry.choices) && entry.choices.length === 2,
+      ),
+    );
+    assert.ok(draftFile.inputs.some((entry) => entry.choice === "rapid"));
+    const draftLoaded = await okTool(client, "load_replay", { name: "draft-run" });
+    assert.equal(draftLoaded.matches, true);
+    assert.equal(draftLoaded.firstDifference, null);
 
     const invalidConditionError = await toolError(client, "run_until", {
       condition: "missingMetric > 1",
@@ -491,7 +558,7 @@ test("MCP server drives the fixture adapter through the full tool workflow", { t
     ]);
     assert.equal(savedFile.metadata.adapter, "fixture");
     assert.equal(savedFile.metadata.protocolVersion, PROTOCOL_VERSION);
-    assert.equal(savedFile.metadata.observationSchemaVersion, 1);
+    assert.equal(savedFile.metadata.observationSchemaVersion, 2);
     assert.match(savedFile.metadata.manifestHash, /^[0-9a-f]{64}$/);
     assert.ok(
       typeof savedFile.metadata.godotVersion === "string" && savedFile.metadata.godotVersion.length > 0,
@@ -579,7 +646,7 @@ test("MCP server drives the fixture adapter through the full tool workflow", { t
     const wrongSchemaError = await toolError(client, "load_replay", { name: "wrong-observation-schema" });
     assert.match(
       wrongSchemaError,
-      /Incompatible replay: Replay observationSchemaVersion 99 does not match the current adapter observationSchemaVersion 1\./,
+      /Incompatible replay: Replay observationSchemaVersion 99 does not match the current adapter observationSchemaVersion 2\./,
     );
 
     writeVariant("wrong-protocol", (document) => {
@@ -948,8 +1015,8 @@ test("test command matches checked-in fixture goldens with JSON and JUnit report
   const report = JSON.parse(result.stdout);
   assert.equal(report.command, "test");
   assert.equal(report.ok, true);
-  assert.equal(report.total, 2);
-  assert.equal(report.passed, 2);
+  assert.equal(report.total, 3);
+  assert.equal(report.passed, 3);
   assert.equal(report.failed, 0);
   assert.equal(report.updateGolden, false);
   assert.equal(report.repeat, 1);
@@ -958,11 +1025,11 @@ test("test command matches checked-in fixture goldens with JSON and JUnit report
   assert.ok(report.elapsedMs >= 0);
   assert.deepEqual(
     report.results.map((entry) => entry.id),
-    ["idle-2s", "first-kill"],
+    ["idle-2s", "first-kill", "first-draft"],
   );
   assert.deepEqual(
     report.results.map((entry) => entry.status),
-    ["passed", "passed"],
+    ["passed", "passed", "passed"],
   );
   const idle = report.results[0];
   assert.equal(idle.reached, true);
@@ -996,12 +1063,16 @@ test("test command matches checked-in fixture goldens with JSON and JUnit report
   const junit = readFileSync(junitPath, "utf8");
   assert.match(
     junit,
-    /<testsuite name="godot-agent-play" tests="2" failures="0" errors="0" skipped="0" time="\d+\.\d{3}">/,
+    /<testsuite name="godot-agent-play" tests="3" failures="0" errors="0" skipped="0" time="\d+\.\d{3}">/,
   );
   assert.match(junit, /<testcase classname="godot-agent-play" name="idle-2s" time="\d+\.\d{3}"\/>/);
   assert.match(
     junit,
     /<testcase classname="godot-agent-play" name="first-kill" time="\d+\.\d{3}"\/>/,
+  );
+  assert.match(
+    junit,
+    /<testcase classname="godot-agent-play" name="first-draft" time="\d+\.\d{3}"\/>/,
   );
   assert.ok(!junit.includes("<failure"));
 });
@@ -1034,10 +1105,10 @@ test("test command fails on tampered and missing golden replays", { timeout: 240
   assert.equal(result.stderr, "");
   const report = JSON.parse(result.stdout);
   assert.equal(report.ok, false);
-  assert.equal(report.total, 2);
+  assert.equal(report.total, 3);
   assert.equal(report.passed, 0);
-  assert.equal(report.failed, 2);
-  const [idle, kill] = report.results;
+  assert.equal(report.failed, 3);
+  const [idle, kill, draft] = report.results;
   assert.equal(idle.id, "idle-2s");
   assert.equal(idle.status, "failed");
   assert.equal(idle.reached, true);
@@ -1060,8 +1131,14 @@ test("test command fails on tampered and missing golden replays", { timeout: 240
   assert.match(kill.error, /Golden replay not found:/);
   assert.match(kill.error, /--update-golden/);
   assert.ok(!existsSync(join(goldenDir, "first-kill.json")));
+  assert.equal(draft.id, "first-draft");
+  assert.equal(draft.status, "failed");
+  assert.equal(draft.golden, "missing");
+  assert.match(draft.error, /Golden replay not found:/);
+  assert.ok(!existsSync(join(goldenDir, "first-draft.json")));
   assert.ok(existsSync(join(replaysDir, "idle-2s.json")));
   assert.ok(existsSync(join(replaysDir, "first-kill.json")));
+  assert.ok(existsSync(join(replaysDir, "first-draft.json")));
 });
 
 test("test command fails when a scenario does not reach its condition", { timeout: 240000 }, () => {
@@ -1493,7 +1570,7 @@ test("installed addon runtime drives the fixture adapter through MCP", { timeout
       ["reset", "observe", "step", "run_until", "list_scenarios", "save_replay", "load_replay"],
     );
     const scenarios = await okTool(client, "list_scenarios");
-    assert.deepEqual(scenarios.scenarios.map((scenario) => scenario.id), ["idle-2s", "first-kill"]);
+    assert.deepEqual(scenarios.scenarios.map((scenario) => scenario.id), ["idle-2s", "first-kill", "first-draft"]);
     await okTool(client, "reset", { seed: 1 });
     const observed = await okTool(client, "observe");
     assert.equal(observed.observation.seed, 1);
@@ -1634,6 +1711,21 @@ test("bridge rejects malformed commands with structured errors", { timeout: 1800
     for (const ticks of [1.5, "2", true]) {
       await expectError(41, { cmd: "step", actions: { moveX: 0.5 }, ticks }, /'ticks' must be an integer\./);
     }
+    for (const choice of [2, -1, "bogus", true, null]) {
+      await expectError(
+        415,
+        { cmd: "step", actions: { choice } },
+        /^Invalid action: Action field 'choice' must be an option index \(0-1\) or option id\.$/,
+      );
+    }
+    await expectError(
+      416,
+      { cmd: "step", actions: { choice: "power" } },
+      /^No choice is pending; the action must not include 'choice'\.$/,
+    );
+    const afterChoiceErrors = await call(417, { cmd: "observe" });
+    assert.equal(afterChoiceErrors.ok, true);
+    assert.equal(afterChoiceErrors.tick, 0);
     await expectError(
       42,
       { cmd: "step", actions: [{}, {}], ticks: 1 },
@@ -1703,6 +1795,20 @@ test("bridge rejects malformed commands with structured errors", { timeout: 1800
         /^'timeoutMs' must be between 100 and 60000\./,
       );
     }
+    for (const maxTicks of ["600", 1.5, true]) {
+      await expectError(
+        625,
+        { cmd: "run_until", condition: "kills >= 1", maxTicks },
+        /^'maxTicks' must be an integer\.$/,
+      );
+    }
+    for (const maxTicks of [0, -1, 7201]) {
+      await expectError(
+        626,
+        { cmd: "run_until", condition: "kills >= 1", maxTicks },
+        /^'maxTicks' must be between 1 and 7200\.$/,
+      );
+    }
     await expectError(
       63,
       { cmd: "run_until", condition: "kills >= 1", trace: "yes" },
@@ -1742,7 +1848,7 @@ test("bridge rejects malformed commands with structured errors", { timeout: 1800
     assert.equal(replay.schemaVersion, 2);
     assert.equal(replay.metadata.adapter, "fixture");
     assert.equal(replay.metadata.protocolVersion, 1);
-    assert.equal(replay.metadata.observationSchemaVersion, 1);
+    assert.equal(replay.metadata.observationSchemaVersion, 2);
     assert.match(replay.metadata.manifestHash, /^[0-9a-f]{64}$/);
     assert.ok(typeof replay.metadata.godotVersion === "string" && replay.metadata.godotVersion.length > 0);
     assert.equal(replay.ticks, 1);
@@ -1884,7 +1990,7 @@ test("bridge rejects malformed commands with structured errors", { timeout: 1800
     assert.equal(manifest.manifest.name, "fixture");
     const scenarios = await call(97, { cmd: "scenarios" });
     assert.equal(scenarios.ok, true);
-    assert.equal(scenarios.scenarios.length, 2);
+    assert.equal(scenarios.scenarios.length, 3);
     assert.doesNotMatch(bridge.stderr(), /SCRIPT ERROR/);
   } finally {
     const exit = await bridge.close();
@@ -2120,7 +2226,7 @@ test("doctor validates the fixture adapter with bundled and installed addon runt
     "load_replay",
   ]);
   assert.deepEqual(bundledReport.bridge.policies, ["chase_attack", "idle"]);
-  assert.deepEqual(bundledReport.bridge.scenarios, ["idle-2s", "first-kill"]);
+  assert.deepEqual(bundledReport.bridge.scenarios, ["idle-2s", "first-kill", "first-draft"]);
 
   const projectDir = tempDir("gap-doctor-addon-int-");
   writeDoctorProject(projectDir, "DoctorAddon");

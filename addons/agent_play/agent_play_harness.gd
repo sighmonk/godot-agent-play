@@ -31,6 +31,9 @@ var _tree_paused_before_start := false
 var _audit_seen: Dictionary = {}
 var _idle_audit_phase := 0
 var _idle_baseline_json := ""
+var _observation_parser := JSON.new()
+var _action_parser := JSON.new()
+var _step_waiting := false
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -157,6 +160,7 @@ func step_actions(actions) -> Variant:
 	_queued_completion[completion_count + count - 1] = 1
 	_idle_audit_phase = 0
 	_idle_baseline_json = ""
+	_step_waiting = true
 	var observation = await step_completed
 	return observation
 
@@ -175,6 +179,7 @@ func step_action(action_json: String) -> Variant:
 	_queued_completion.append(1)
 	_idle_audit_phase = 0
 	_idle_baseline_json = ""
+	_step_waiting = true
 	var observation = await step_completed
 	return observation
 
@@ -217,6 +222,17 @@ func _physics_process(_delta: float) -> void:
 		return
 	var action: String = _queued_actions[_queued_index]
 	var completes := _queued_completion[_queued_index] != 0
+	var choice_error := _validate_action_choice(action)
+	if choice_error != "":
+		last_error = choice_error
+		_cancel_pending_steps()
+		if _step_waiting:
+			call_deferred("_deliver_completion", null)
+		_adapter.release_inputs()
+		_idle_released = true
+		get_tree().paused = true
+		_idle_audit_phase = 0
+		return
 	_queued_index += 1
 	if _queued_index >= _queued_actions.size():
 		_queued_actions.clear()
@@ -253,13 +269,19 @@ func _capture(tick_value: int):
 	var texts = raw.get("texts", {})
 	if typeof(texts) != TYPE_DICTIONARY:
 		texts = {}
-	var observation := {"json": str(json_value), "numbers": numbers, "texts": texts}
+	var json_text := str(json_value)
+	var observation := {"json": json_text, "numbers": numbers, "texts": texts}
+	var choices_error := _extract_choices(json_text, observation)
+	if choices_error != "":
+		last_error = choices_error
+		return null
 	var view = raw.get("view", null)
 	if view != null:
 		observation["view"] = view
 	return observation
 
 func _deliver_completion(observation) -> void:
+	_step_waiting = false
 	step_completed.emit(observation)
 
 func _cancel_pending_steps() -> void:
@@ -280,6 +302,124 @@ func _clear_run_state() -> void:
 	_idle_released = false
 	_idle_audit_phase = 0
 	_idle_baseline_json = ""
+	_step_waiting = false
+
+func _pending_choices() -> Array:
+	if latest == null or typeof(latest) != TYPE_DICTIONARY:
+		return []
+	var value = latest.get("choices", null)
+	if typeof(value) == TYPE_ARRAY:
+		return value
+	return []
+
+func _extract_choices(json_text: String, observation: Dictionary) -> String:
+	if json_text.find("\"choices\"") < 0:
+		return ""
+	if _observation_parser.parse(json_text) != OK:
+		return "The adapter returned an invalid observation: observation JSON is not valid JSON."
+	if typeof(_observation_parser.data) != TYPE_DICTIONARY:
+		return "The adapter returned an invalid observation: observation JSON must be a JSON object."
+	var parsed: Dictionary = _observation_parser.data
+	if not parsed.has("choices"):
+		return ""
+	var raw_choices = parsed["choices"]
+	if typeof(raw_choices) != TYPE_ARRAY:
+		return "The adapter returned an invalid observation: 'choices' must be an array."
+	if raw_choices.size() == 0:
+		observation["choices"] = []
+		return ""
+	var seen := {}
+	var normalized: Array = []
+	for i in range(raw_choices.size()):
+		var entry = raw_choices[i]
+		if typeof(entry) != TYPE_DICTIONARY:
+			return "The adapter returned an invalid observation: choice %d must be a JSON object." % i
+		if not entry.has("id"):
+			return "The adapter returned an invalid observation: choice %d requires an 'id'." % i
+		var id_value = entry["id"]
+		var canonical_id = null
+		var id_key := ""
+		if typeof(id_value) == TYPE_STRING:
+			if str(id_value).strip_edges() == "":
+				return "The adapter returned an invalid observation: choice %d 'id' must not be empty." % i
+			canonical_id = str(id_value)
+			id_key = "s:" + str(id_value)
+		elif _is_integer_number(id_value):
+			var int_id := int(id_value)
+			if int_id < 0:
+				return "The adapter returned an invalid observation: choice %d 'id' must be a non-negative integer." % i
+			canonical_id = int_id
+			id_key = "i:" + str(int_id)
+		else:
+			return (
+				"The adapter returned an invalid observation: choice %d 'id' must be a non-empty "
+				+ "string or a non-negative integer."
+			) % i
+		if seen.has(id_key):
+			return "The adapter returned an invalid observation: duplicate choice id '%s'." % str(canonical_id)
+		seen[id_key] = true
+		if entry.has("label") and typeof(entry["label"]) != TYPE_STRING:
+			return "The adapter returned an invalid observation: choice %d 'label' must be a string." % i
+		if entry.has("description") and typeof(entry["description"]) != TYPE_STRING:
+			return "The adapter returned an invalid observation: choice %d 'description' must be a string." % i
+		var copied: Dictionary = entry.duplicate(true)
+		copied["id"] = canonical_id
+		normalized.append(copied)
+	observation["choices"] = normalized
+	return ""
+
+func _validate_action_choice(action_json: String) -> String:
+	if action_json.find("\"choice\"") < 0:
+		return ""
+	if _action_parser.parse(action_json) != OK or typeof(_action_parser.data) != TYPE_DICTIONARY:
+		return ""
+	var action_root: Dictionary = _action_parser.data
+	if not action_root.has("choice") or action_root["choice"] == null:
+		return ""
+	var choices := _pending_choices()
+	if choices.is_empty():
+		return "No choice is pending; the action must not include 'choice'."
+	var choice_value = action_root["choice"]
+	if typeof(choice_value) == TYPE_STRING:
+		var choice_id := str(choice_value)
+		if choice_id.strip_edges() == "":
+			return "The action 'choice' must be a non-empty string id or a zero-based integer index."
+		for option in choices:
+			var option_id = option.get("id", null)
+			if typeof(option_id) == TYPE_STRING and str(option_id) == choice_id:
+				return ""
+		return "The action choice '%s' does not match a pending choice (available ids: %s)." % [
+			choice_id,
+			_format_choice_ids(choices),
+		]
+	if _is_integer_number(choice_value):
+		var index := int(choice_value)
+		if index >= 0 and index < choices.size():
+			return ""
+		return "The action choice index %d is out of range for %d pending choices." % [
+			index,
+			choices.size(),
+		]
+	return "The action 'choice' must be a non-empty string id or a zero-based integer index."
+
+func _format_choice_ids(choices: Array) -> String:
+	var parts := PackedStringArray()
+	for option in choices:
+		if typeof(option) != TYPE_DICTIONARY:
+			continue
+		var id_value = option.get("id", null)
+		if typeof(id_value) == TYPE_STRING:
+			parts.append(str(id_value))
+		elif _is_integer_number(id_value):
+			parts.append(str(int(id_value)))
+	return ", ".join(parts)
+
+func _is_integer_number(value) -> bool:
+	if typeof(value) == TYPE_INT:
+		return true
+	if typeof(value) == TYPE_FLOAT:
+		return is_finite(value) and value == floor(value)
+	return false
 
 func _restore_tree_pause() -> void:
 	if not _tree_pause_captured:

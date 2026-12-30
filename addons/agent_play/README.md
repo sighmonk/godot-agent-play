@@ -53,6 +53,9 @@ Or author a bridge scene in the Godot editor (root `Node` with
 - `protocolVersion` is `1`; keep the runtime and MCP server on the same protocol version.
 - Replay files use `schemaVersion` `2` (self-describing metadata); `schemaVersion` `1` replays remain
   readable.
+- Optional draft/choice fields: observations may expose pending options as `choices` and actions
+  select one with `choice` (index or id); `run_until` accepts a deterministic `maxTicks` budget
+  alongside or instead of `timeoutMs` and reports `ticksRun` and `elapsedMs`.
 - Supported engines: Godot 4.3 or newer; Godot 4.8 is the primary tested version. Godot 4.2 and
   older are rejected at startup.
 - Details: [protocol](https://github.com/sighmonk/godot-agent-play/blob/main/docs/protocol.md),

@@ -96,7 +96,9 @@ working Godot 4.3+ executable.
   (`schemaVersion: 1` replays remain readable) and the observation schema version is owned by the
   adapter. Bump compatibility versions only for breaking changes and update the addon/runtime, MCP
   server, tests and [protocol.md](protocol.md) together; see [Versioning](protocol.md#versioning)
-  and [Releases and versioning](#releases-and-versioning).
+  and [Releases and versioning](#releases-and-versioning). Additive optional fields (such as the
+  choice protocol's observation `choices`/action `choice` and `run_until` `maxTicks`) stay within
+  `protocolVersion: 1` and replay `schemaVersion: 2`.
 - **Godot-owned files.** Never edit `*.tscn`, `*.tres`, `project.godot`, `*.import`, `*.cfg` or
   `.godot/` by hand, by patch or by script. Scene and resource changes belong in the Godot editor
   (use an editor MCP tool when one is connected); otherwise stop and give exact editor steps.
@@ -122,19 +124,21 @@ working Godot 4.3+ executable.
 
 - `Fixture/FixtureSandbox.gd` covers the core rules (canonical JSON, manifest validation, condition
   parsing/evaluation, replay v2 metadata build/parse and v1 compatibility) and the reference
-  adapter/harness (seeding, normalization, pause/resume, batch parity, repeated determinism,
-  scenarios, replay verification).
+  adapter/harness (seeding, normalization, pause/resume, batch parity, choice/draft extraction,
+  validation and replay, `maxTicks` scenario manifests, repeated determinism, scenarios, replay
+  verification).
 - `mcp-server/test/unit.test.mjs` covers CLI parsing, launch-mode validation, the addon installer,
-  GDScript adapter scaffold generation, client config generation, tool schema generation, replay
-  envelope parsing, `replay-diff` output, scenario selection and golden replay formatting, strict
-  argument validation, benchmark CLI/threshold formatting, release version checks, zip packaging,
-  the release artifact smoke test and the Godot Asset Store addon archive layout.
+  GDScript adapter scaffold generation, client config generation, tool schema generation (including
+  `maxTicks` and choice documentation), replay envelope parsing, `replay-diff` output, scenario
+  selection (including tick-budget scenarios) and golden replay formatting, strict argument
+  validation, benchmark CLI/threshold formatting, release version checks, zip packaging, the release
+  artifact smoke test and the Godot Asset Store addon archive layout.
 - `mcp-server/test/integration.test.mjs` covers the full MCP server <-> Godot bridge flow using the
-  fixture adapter in the default no-addon mode, replay metadata compatibility (v1 and v2),
-  `replay-diff`, the golden scenario test command (match, mismatch, missing, unreached, update and
-  repeat), an installed addon runtime, the Asset Store addon archive smoke test in a clean Godot
-  project, generated client configs and the generated GDScript adapter scaffold with the bundled
-  runtime.
+  fixture adapter in the default no-addon mode (including draft choices, tick-budget runs and
+  byte-exact replays that include choices), replay metadata compatibility (v1 and v2), `replay-diff`,
+  the golden scenario test command (match, mismatch, missing, unreached, update and repeat), an
+  installed addon runtime, the Asset Store addon archive smoke test in a clean Godot project,
+  generated client configs and the generated GDScript adapter scaffold with the bundled runtime.
 - Add focused tests for behaviour the change introduces or fixes (including edge cases) in the
   existing test files (`Fixture/FixtureSandbox.gd`, `mcp-server/test/*.test.mjs`). Do not delete,
   skip or loosen a failing test to get green.

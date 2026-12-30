@@ -390,17 +390,24 @@ server deterministically:
 
 The `godot-agent-play` MCP server drives this Godot game headlessly and deterministically.
 
-- Call `list_scenarios` first and prefer declared scenarios (id, seed, policy, condition, timeoutMs).
+- Call `list_scenarios` first and prefer declared scenarios (id, seed, policy, condition, `timeoutMs`
+  and/or `maxTicks`). Prefer `maxTicks` for long or reproducibility-sensitive runs; pass it to
+  `run_until` (or rely on the scenario's budget) instead of depending on wall-clock time.
 - Start a run with `reset` and the scenario seed; run it with `run_until` using the scenario's
   policy, options and condition. Use `step` only for explicit per-tick actions.
+- Modal choices such as level-up drafts are exposed as a non-empty `choices` array in the
+  observation (`[{id, label?, description?}]`). Select one with a top-level `choice` action field:
+  either the zero-based index or the option `id` (for example `{"choice": 0}` or
+  `{"choice": "rapid"}`). `run_until` keeps stepping while choices are pending so policies can
+  answer them; an action without `choice` leaves the draft pending.
 - Always confirm determinism with `save_replay` followed by `load_replay`; require `matches: true`
   and `firstDifference: null`. If a replay diverges or is rejected, run
   `godot-agent-play replay-diff <a.json> <b.json>` (optionally with `--schema` or
   `--project`/`--adapter`) to inspect metadata, seed, input and the first observation's
   field-level differences before re-recording.
 - Do not assume wall-clock timing or real frame deltas: gameplay advances fixed physics ticks and is
-  paused between calls. `run_until` stops with `outcome` `condition`, `halted` or `timeout`; check
-  the outcome instead of assuming success.
+  paused between calls. `run_until` stops with `outcome` `condition`, `halted`, `maxTicks` or
+  `timeout` and reports `ticksRun` and `elapsedMs`; check the outcome instead of assuming success.
 - Read the tool descriptions for the manifest's metrics, action fields, policies and option schemas
   before writing conditions, actions or policy options.
 ````
