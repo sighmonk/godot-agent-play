@@ -224,7 +224,10 @@ first release a one-action step:
 
 1. Open the repository's **Actions** tab, select **Release**, choose **Run workflow** on `main`, and
    leave `tag` empty to use `v<package.json version>` (or enter an explicit `vX.Y.Z`). Set
-   `dry_run` to build and smoke-test the artifacts without creating a tag or release.
+   `dry_run` to build and smoke-test the artifacts without creating a tag or release. Set
+   `skip_release` to verify, package and run `publish-npm` without creating the tag or GitHub
+   Release — use it to recover when the release already exists (for example after a failed
+   `publish-npm`).
 2. The workflow validates the tag against `package.json`, `SERVER_VERSION` and `CHANGELOG.md`, runs
    the Godot and Node checks from CI, builds and smoke-tests the artifacts (including the Asset Store
    addon archive), creates the tag at `main` HEAD, publishes the GitHub Release with the changelog
@@ -235,7 +238,8 @@ first release a one-action step:
 The workflow uses `GITHUB_TOKEN` (`contents: read` for verification and packaging, `contents: write`
 only in the `publish` job) and, in the `publish-npm` job, npm trusted publishing or the `NPM_TOKEN`
 secret; `publish-npm` is the only job with `id-token: write`. A manual dispatch for an existing tag
-fails instead of overwriting a published release, and npm rejects republishing an existing version.
+fails instead of overwriting a published release (use `skip_release` to run `publish-npm` for that
+existing release), and npm rejects republishing an existing version.
 
 ### npm publishing setup
 
@@ -257,7 +261,10 @@ newer) with `id-token: write` and `npm publish --access public --provenance`, so
 
 Prerelease versions (`vX.Y.Z-rc.N`) are published under the `next` dist-tag; stable versions go to
 `latest`. Without either credential `publish-npm` fails after the GitHub Release is created;
-`dry_run` skips both `publish` and `publish-npm`. Verify a publish with
+`dry_run` skips both `publish` and `publish-npm`. If that happens, configure the credential and
+dispatch the Release workflow on `main` with the same `tag` and `skip_release` enabled: it
+re-verifies, rebuilds and smoke-tests the artifacts and runs `publish-npm` without recreating the
+tag or release. Verify a publish with
 `npx -y godot-agent-play@X.Y.Z --version` and `npm view godot-agent-play@X.Y.Z version`; the
 provenance attestation is shown on the npm package page and can be checked with
 `npm audit signatures` in a directory that installed the package.
