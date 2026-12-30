@@ -575,7 +575,7 @@ With `--json` the command prints only JSON to stdout:
 {
   "ok": true,
   "command": "doctor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "projectDir": "C:\\path\\to\\your\\game",
   "mode": "adapter",
   "checks": [
@@ -586,7 +586,7 @@ With `--json` the command prints only JSON to stdout:
   "addon": {
     "present": false,
     "installedVersion": null,
-    "targetVersion": "0.1.0",
+    "targetVersion": "0.1.1",
     "valid": false,
     "upToDate": false,
     "optional": true

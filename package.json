@@ -1,6 +1,6 @@
 {
   "name": "godot-agent-play",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Deterministic headless agent play and replay verification for Godot 4 games (GDScript, standard or .NET) over MCP.",
   "type": "module",
   "license": "MIT",
