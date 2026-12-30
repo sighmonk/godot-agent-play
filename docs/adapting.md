@@ -66,7 +66,10 @@ Result dictionaries:
   Adapters may also return an optional `"view"` value: an adapter-defined lightweight payload (for
   example already-rounded positions) that the harness forwards unchanged to policies. Policies
   should read `numbers`, `texts` and the optional `view` instead of re-parsing `json` on every tick;
-  conditions only use `numbers` and `texts`.
+  conditions only use `numbers` and `texts`. When a modal choice such as a level-up draft is
+  pending, the canonical observation JSON may include a top-level `choices` array (see
+  [Choices and drafts](#choices-and-drafts)); the harness validates it and exposes the parsed list
+  to policies as `observation["choices"]`.
 - `create_policy` receives `options_json` as a JSON string or `null` and returns
   `{"ok": true, "value": <policy object>}` or `{"ok": false, "error": "<message>"}`. A policy object
   has `decide(observation: Dictionary) -> String` returning action JSON (optionally normalized by
@@ -83,24 +86,63 @@ Result dictionaries:
 - **`release_inputs()`** is idempotent and clears any pressed inputs / edge-trigger state between
   steps and on stop. The harness calls it while idle.
 - **`is_run_running()`** is the harness pause gate. While it is false the harness keeps the tree
-  paused and `run_until` reports the run as halted (`outcome: "halted"`). If a game pauses itself by
-  toggling this state, resume by making it true again through the next action.
+  paused and `run_until` reports the run as halted (`outcome: "halted"`), unless the observation has
+  pending `choices` (a draft can report false while waiting for a pick and still be stepped by a
+  policy). If a game pauses itself by toggling this state, resume by making it true again through
+  the next action.
 - **`normalize_action(action_json)`** validates one action JSON object and returns canonical JSON
   (fixed key order, normalized numbers, defaults filled in). Return `{"ok": false, "error": ...}`
   for invalid input. The bridge passes normalized actions back to `apply_action`, stores them in
   the replay and re-normalizes replay inputs during `replay_verify`, so normalization must be
   idempotent: normalizing an already normalized action must return identical JSON. The fixture
   quantizes components to six decimals and allows for that quantization noise (unit length tolerance
-  `0.000002`) when checking the movement vector length so re-normalization is a no-op.
+  `0.000002`) when checking the movement vector length so re-normalization is a no-op. Adapters that
+  support choices accept the canonical top-level `choice` field here (zero-based index or option
+  id) and may canonicalize it to the option id.
 - **`apply_action(normalized)`** runs on the harness before the tick's physics frame and must not
   advance simulation state itself; gameplay nodes advance in their own `_physics_process` during
   the resulting fixed tick. Edge-triggered inputs such as a pause toggle belong here, using a
-  previous-action flag that `release_inputs` clears.
+  previous-action flag that `release_inputs` clears. A pending choice is resolved here (clear the
+  pending options, apply the selected option and resume `is_run_running()`); `release_inputs` must
+  not clear a pending draft, which is game state rather than an input.
 - **`observe(tick)`** returns canonical observation JSON plus the exact metric names declared in
   the manifest. Call it at tick 0 after `start_run`, then at the start of the physics frame after
   each applied tick. It must be a pure read of current state.
 - **`create_policy(name, options_json)`** resolves the named policy with optional raw JSON options
   (an object or `null`). Reject unknown policies or invalid options with an error result string.
+
+### Choices and drafts
+
+Games with modal decisions (level-up augment drafts, item picks, upgrade menus) expose them through
+two optional fields instead of a separate command:
+
+- **Observation `choices`:** while a choice is pending, include a top-level `"choices"` array in the
+  canonical observation JSON. Each entry is an object with a unique `"id"` (non-empty string, or
+  non-negative integer) and optional string `"label"` and `"description"`; extra fields are allowed.
+  Omit `choices` (or return `[]`) when nothing is pending. The harness validates the array and passes
+  the parsed list to policies as `observation["choices"]`; the canonical JSON (including `choices`)
+  is also stored in the replay trace. Bump the adapter's manifest `observationSchemaVersion` when
+  you add choice fields.
+- **Action `choice`:** declare a top-level `"choice"` property in the manifest `actionSchema` whose
+  value is a zero-based integer index into the pending `choices` array or a string matching an
+  option `id`. Normalize it in `normalize_action` (recommended: resolve indexes to the option id so
+  the normalized action is stable and idempotent; reject unknown values with `{"ok": false,
+  "error": ...}`) and resolve it in `apply_action` when the draft is pending.
+- **Policy handling:** policies receive `observation["choices"]` and return an action with
+  `"choice"` when the list is non-empty (the fixture's `chase_attack` policy has a `draftChoice`
+  option defaulting to index `0`). `run_until` keeps stepping while choices are pending even when
+  `is_run_running()` is false, so the policy can pick and the run continues. An action without
+  `choice` is left to the adapter—the fixture keeps the draft pending and freezes simulation time
+  until an option is chosen; an action with a `choice` that does not match a pending option fails
+  the step with a clear error.
+- **Replays:** normalized actions (with `choice`) and observation JSON (with `choices`) are already
+  part of the replay envelope, so drafts replay and verify byte-for-byte without a schema change.
+  Keep `choices` ordering and labels deterministic; the selected option should be recorded/canonical
+  in normalized actions, not in nondeterministic fields.
+
+The reference fixture triggers a one-time draft after the first kill: observation `state` becomes
+`"Draft"` with `choices` `power`/`rapid`, `is_run_running()` is false until an option is chosen, and
+the `first-draft` scenario picks `rapid` and continues to `kills >= 2` under a `maxTicks` budget.
 
 ### Timing and ordering
 
@@ -245,9 +287,12 @@ deterministic output byte-identical:
 
 By default the harness drives fixed physics ticks at the project rate (60 Hz) in real time: `step`
 batches and `run_until` wait for wall-clock physics frames, matching `run_until`'s real-time
-`timeoutMs` semantics. Passing `--fixed-fps 60` before the launcher or scene decouples frames from
-the wall clock so simulation runs as fast as the CPU allows while keeping the same fixed delta and
-observation/action/replay bytes:
+`timeoutMs` semantics. For long scenarios that must be reproducible regardless of machine load, use
+`run_until`'s `maxTicks` budget (or a scenario's `maxTicks`) instead of—or alongside—`timeoutMs`:
+the run stops with `outcome: "maxTicks"` after exactly that many simulation ticks while still
+reporting `ticksRun` and `elapsedMs`. Passing `--fixed-fps 60` before the launcher or scene
+decouples frames from the wall clock so simulation runs as fast as the CPU allows while keeping the
+same fixed delta and observation/action/replay bytes:
 
 ```powershell
 # Fast-forward through MCP with the bundled runtime
@@ -263,10 +308,12 @@ wall-clock pacing). Trade-offs:
 - Use `--fixed-fps 60` only for adapters whose gameplay is deterministic fixed-tick code with no
   `_process`/wall-clock rules (the determinism audit flags `process_gameplay`, `time_scale` and
   pause-state mutation). It is an opt-in speed path; the default remains real-time 60 Hz.
-- Wall-clock `run_until` timeouts still apply in fast mode, and the tick cap
-  (`ceil(timeoutMs / 1000 * physicsTicksPerSecond) + 2`) bounds steps so a stalled run cannot loop
-  forever. Fast mode does not change `run_until`/`replay` result fields or replay bytes; keep
-  scenario and replay checks on real-time pacing when they are meant to exercise wall-clock limits.
+- Wall-clock `run_until` timeouts still apply in fast mode when `timeoutMs` is given, and the tick
+  cap (`ceil(timeoutMs / 1000 * physicsTicksPerSecond) + 2`) bounds steps so a stalled run cannot
+  loop forever. Use `maxTicks` for tick-based budgets that do not depend on wall clock; when both
+  are given the first limit reached wins. Fast mode does not change `run_until`/`replay` result
+  fields or replay bytes; keep scenario and replay checks on real-time pacing when they are meant
+  to exercise wall-clock limits.
 - Fast mode is intended for CPU-bound `step` batches, policy sweeps and replay verification; it does
   not bypass the fixed physics tick contract.
 
@@ -321,9 +368,11 @@ before readiness and the MCP server validates it again before building tools:
   (letters, digits, underscore; `and`/`or` reserved), kind is `"number"` or `"text"`, and every
   metric must be emitted by `observe`.
 - `policies`: array of `{"name", "description", "optionsSchema"?}` entries with unique names.
-- `scenarios`: array of `{"id", "description", "seed", "policy", "condition", "timeoutMs", "options"?}`
-  entries with unique ids. `timeoutMs` is 100–60000; `options` is a JSON object. Conditions are
-  parsed and validated at bridge startup.
+- `scenarios`: array of
+  `{"id", "description", "seed", "policy", "condition", "timeoutMs"?, "maxTicks"?, "options"?}`
+  entries with unique ids. Declare `timeoutMs` (100–60000), `maxTicks` (1–7200), or both; a tick
+  budget is the wall-clock-independent option for long scenarios. `options` is a JSON object.
+  Conditions are parsed and validated at bridge startup.
 
 `agent_play_manifest.gd` performs the validation; `agent_play_json.gd` provides the canonical JSON
 encoder shared by the bridge and fixture.
@@ -340,15 +389,17 @@ replays after changing the manifest. `schemaVersion` 1 replays have no metadata 
 
 | Metric | Kind | Meaning |
 | --- | --- | --- |
-| `state` | text | `Running` or `Paused` |
+| `state` | text | `Running`, `Paused` or `Draft` |
 | `tick` | number | Harness tick of the observation |
 | `time` | number | Simulated seconds elapsed while running |
 | `kills` | number | Enemies defeated |
 | `enemyHealth` | number | Current enemy health |
 | `distance` | number | Player-to-enemy distance |
 
-Policies are `chase_attack` (option `stopDistance`, default `0.5`) and `idle`; scenarios are
-`idle-2s` and `first-kill`.
+Policies are `chase_attack` (options `stopDistance`, default `0.5`, and `draftChoice`, default
+index `0`) and `idle`; scenarios are `idle-2s`, `first-kill` and `first-draft` (a `maxTicks: 600`
+scenario that picks the `rapid` draft option and continues to `kills >= 2`). The fixture's
+observation schema version is `2` (it adds `Draft` and optional `choices`).
 
 ## Conditions
 
@@ -538,10 +589,10 @@ With `--json` the command prints only JSON to stdout:
   "bridge": {
     "ready": true,
     "protocolVersion": 1,
-    "manifest": { "name": "fixture", "protocolVersion": 1, "observationSchemaVersion": 1 },
+    "manifest": { "name": "fixture", "protocolVersion": 1, "observationSchemaVersion": 2 },
     "tools": ["reset", "observe", "step", "run_until", "list_scenarios", "save_replay", "load_replay"],
     "policies": ["chase_attack", "idle"],
-    "scenarios": ["idle-2s", "first-kill"]
+    "scenarios": ["idle-2s", "first-kill", "first-draft"]
   }
 }
 ```
@@ -615,10 +666,16 @@ The reference fixture is the smallest complete adapter. A real game follows the 
       clears pressed inputs and edge triggers and is idempotent.
 - [ ] `observe(tick)` is a pure read, writes canonical fixed-key JSON, includes every manifest
       metric in `numbers`/`texts` with matching names and kinds, and never mutates state.
+- [ ] Modal choices (if any) expose a deterministic observation `choices` array while pending, the
+      action schema accepts `choice` by index or id, `normalize_action` canonicalizes it
+      idempotently, `apply_action` resolves it, and policies answer pending choices so `run_until`
+      continues past drafts; replays with choices verify byte-for-byte.
+- [ ] Long scenarios set `maxTicks` (or callers pass `maxTicks`) rather than relying only on
+      wall-clock timeouts; scenario conditions are reachable within the tick budget.
 - [ ] `create_policy` rejects unknown policies and invalid options; the manifest `defaultPolicy`
       exists; each policy implements `decide(observation) -> String`.
 - [ ] Manifest action/observation schemas, metrics, policies and scenarios match the adapter;
-      scenario conditions parse and are reachable within `timeoutMs`.
+      scenario conditions parse and are reachable within `timeoutMs` or the `maxTicks` budget.
 - [ ] Gameplay rules use no wall-clock time, unseeded randomness or frame `delta`; gameplay driven
       from `_process` runs with `--fixed-fps` or moves to fixed physics ticks.
 - [ ] The determinism audit reports no warnings (`adapter_not_pausable`, `always_process_mode`,
@@ -654,11 +711,13 @@ godot --headless --path . --script res://addons/agent_play/agent_play_runner_mai
 
 Arguments are `--adapter=<res://script>`, `--seed=<uint64>`, `--scenario=<id>`, `--policy=<name>`,
 `--options=<json>`, `--until=<condition>` and `--ticks=<n>`; explicit arguments override scenario
-values. The runner prints `OBS <observation json>` per captured observation, then a line starting
-with `DONE` (seed, ticks, policy, reach status) and exits 0, or prints `FAIL <message>` and exits 1
-(including when a condition is not reached within the tick budget). It also prints determinism audit
-warnings as `AUDIT <code>: <message>` lines; with `AGENT_PLAY_STRICT_AUDIT=1` it fails when any
-warning is present.
+values. A scenario's `maxTicks` supplies the default tick budget (`timeoutMs` is converted to a tick
+budget only when `maxTicks` is absent), and `--ticks` overrides both. The runner prints
+`OBS <observation json>` per captured observation, then a line starting with `DONE` (seed, ticks,
+policy, reach status) and exits 0, or prints `FAIL <message>` and exits 1 (including when a
+condition is not reached within the tick budget). It also prints determinism audit warnings as
+`AUDIT <code>: <message>` lines; with `AGENT_PLAY_STRICT_AUDIT=1` it fails when any warning is
+present.
 
 ## Scenario regression in CI
 
@@ -701,7 +760,8 @@ How it runs:
 - It starts one bridge process, requests `manifest`, selects scenarios (ids must match
   `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` so they can be replay file names) and, for each scenario,
   runs `reset` with the scenario seed followed by `run_until` with the scenario policy, options,
-  condition and `timeoutMs`.
+  condition and `timeoutMs` and/or `maxTicks`. Scenarios bounded only by `maxTicks` are
+  wall-clock-independent; the runner scales its bridge request timeout from the tick budget.
 - Each run's replay is saved to `<replays-dir>/<scenario-id>.json` as a `schemaVersion` 2 replay
   (the first run when `--repeat` is used).
 - Without `--update-golden`, it reads `<golden>/<scenario-id>.json`, sends it to `replay_verify` to
@@ -762,7 +822,7 @@ How it runs:
 - Top-level fields: `command` (`"test"`), `ok`, `total`, `passed`, `failed`, `elapsedMs` (reporting
   only), `goldenDir`, `replaysDir`, `updateGolden`, `repeat` and `results`.
 - Result fields: `id`, `description`, `policy`, `seed`, `status` (`passed` or `failed`), `reached`,
-  `outcome` (`condition`, `halted` or `timeout`), `ticks`, `runs`, `stable`, `replayPath`,
+  `outcome` (`condition`, `halted`, `maxTicks` or `timeout`), `ticks`, `runs`, `stable`, `replayPath`,
   `goldenPath`, `golden` (`match`, `mismatch`, `missing`, `invalid` when the golden is malformed or
   its metadata is incompatible with the adapter, `updated` or `skipped`), `matches` (`true`, `false`
   or `null` when not compared), `updated`, `firstDifference` (`null` or `{tick, expected, actual}`),
@@ -861,8 +921,11 @@ The runtime, bridge scenes, adapter scripts and replay files are development-onl
   commands ASCII JSON where possible (the fixture and generated adapters do).
 - Conditions are statically checked against the manifest at startup and on each `run_until`; keep
   metric names stable when scenarios reference them.
-- `run_until` real-time timeout bounds wall-clock time; the bridge also caps ticks using the
-  project's fixed physics rate, so a slow machine cannot run unbounded ticks.
+- `run_until` with `timeoutMs` bounds wall-clock time and also caps ticks using the project's fixed
+  physics rate, so a slow machine cannot run unbounded ticks; `maxTicks` bounds only simulation
+  ticks and is the reproducible choice for long runs. Pending observation `choices` are validated
+  by the harness and listed in `observation["choices"]` for policies; answer them with an action
+  `choice` (index or id) or the draft stays pending.
 - Save replays after reset (or verify they include the reset's actions); the replay stores the
   actions applied since the last reset.
 - The observation `tick` is the harness tick; if a pause action consumes a tick without a simulation

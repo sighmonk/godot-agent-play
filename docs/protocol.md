@@ -73,11 +73,11 @@ or a non-object payload is rejected with `id: null`; a JSON object missing a val
 | Command | Request fields | Success payload | Notes |
 | --- | --- | --- | --- |
 | `manifest` | none | `manifest` object | Emitted once per `tools/list`; validated by both sides |
-| `scenarios` | none | `scenarios` array | `[{id,description,seed,policy,condition,timeoutMs,options?}]` |
+| `scenarios` | none | `scenarios` array | `[{id,description,seed,policy,condition,timeoutMs?,maxTicks?,options?}]`; at least one of `timeoutMs`/`maxTicks` |
 | `reset` | `seed` non-negative integer | `seed`, `tick` (0), `observation` | Stops any active run first and clears applied inputs |
 | `observe` | none | `seed`, `tick`, `observation` | Requires an active run |
 | `step` | `actions` object or array, optional `ticks` 1..1200, optional `trace` bool | `seed`, `tick`, `ticks`, `observation`, optional `observations` | Array of length >1 requires `ticks` omitted or equal to length; one action repeated `ticks` times; requires an active run |
-| `run_until` | `condition`, optional `policy`, optional `options` object, optional `timeoutMs` 100..60000 (default 10000), optional `trace` bool | `reached`, `outcome` (`condition`, `halted`, `timeout`), `condition`, `policy`, `ticksRun`, `tick`, `elapsedMs`, `observation`, optional `observations` | Requires an active run; missing policy falls back to the manifest `defaultPolicy` |
+| `run_until` | `condition`, optional `policy`, optional `options` object, optional `timeoutMs` 100..60000 (default 10000 when `maxTicks` is omitted), optional `maxTicks` 1..7200, optional `trace` bool | `reached`, `outcome` (`condition`, `halted`, `maxTicks`, `timeout`), `condition`, `policy`, `ticksRun`, `tick`, `elapsedMs`, `observation`, optional `observations` | Requires an active run; missing policy falls back to the manifest `defaultPolicy` |
 | `replay` | none | `schemaVersion` (2), `seed`, `ticks`, `replay` string | Requires an active run; `replay` is the canonical `schemaVersion` 2 replay file text including `metadata` |
 | `replay_verify` | `replay` string | `matches`, `schemaVersion`, `metadata` (object for v2, `null` for v1), `seed`, `ticks`, `observations`, `firstDifference` (`null` or `{tick,expected,actual}`), `observation` | Accepts `schemaVersion` 1 and 2; checks v2 metadata against the active adapter, validates and re-normalizes all inputs before stopping any active run; leaves the run at the replayed state |
 | `audit` | none | `strict` boolean, `warnings` array | Returns the harness determinism audit warnings accumulated so far (`[{code,message}]`, stable order) |
@@ -90,8 +90,17 @@ Notes:
 - `firstDifference.expected` and `actual` are observation JSON strings; `expected` is empty when the
   saved trace ended early and `actual` is empty when it is shorter than the replayed trace.
 - `firstDifference.tick` is the zero-based observation index (tick 0 is the initial observation).
-- `run_until` stops at the first condition match before stepping, then on a non-running adapter,
-  then on timeout; the condition is re-evaluated after every step.
+- `run_until` stops at the first condition match before stepping, then when the adapter is no
+  longer active or has stopped running without a pending choice, then on the `maxTicks` budget, then
+  on the wall-clock `timeoutMs` (or its derived tick cap); the condition is re-evaluated after every
+  step. `ticksRun` counts simulation ticks stepped by this call, `elapsedMs` reports wall-clock time
+  for diagnostics, and `outcome: "maxTicks"` means the tick budget was exhausted. When `maxTicks` is
+  provided without `timeoutMs`, only the tick budget limits the run; when both are provided, the
+  first limit reached stops the run (`maxTicks` wins ties).
+- `run_until` keeps stepping when the observation has pending `choices` even if the adapter reports
+  `is_run_running() == false` (for example a paused `Draft` state), so the policy can answer the
+  choice. Each policy decision receives the observation with parsed `choices`; a policy that does
+  not select an option leaves the choice pending (subject to `maxTicks`/`timeoutMs`).
 - `replay_verify` normalizes each saved input through the adapter before stopping the current run so
   invalid replay actions do not destroy the active run's state.
 - `replay_verify` validates the replay envelope before touching the active run. A `schemaVersion` 2
@@ -117,8 +126,10 @@ Notes:
   before `--script` on the runner): it keeps the same fixed delta, observation/action bytes and
   replay `schemaVersion: 2` envelope while decoupling frames from wall-clock waiting. `verify-replay`
   enables it in its default `fast` mode; `--realtime` keeps 60 Hz wall-clock pacing. Wall-clock
-  `run_until` timeouts still apply in fast mode, and the default remains real-time so
-  `run_until`/`replay` wall-clock semantics are unchanged unless opted in.
+  `run_until` timeouts still apply in fast mode when `timeoutMs` is set; use `maxTicks` (alone or
+  alongside a generous `timeoutMs`) for tick-deterministic long runs that must not depend on wall
+  time. The default remains real-time so `run_until`/`replay` wall-clock semantics are unchanged
+  unless opted in.
 - `step` and `run_until` replay bytes are identical in fast and real-time modes; use fast mode for
   policy sweeps, long replays and benchmarks, and keep real-time checks when validating wall-clock
   behaviour. Adapters with `_process`/wall-clock gameplay must stay on real-time pacing (see the
@@ -173,7 +184,7 @@ requested version) maps tools directly to commands:
 | `reset` | `reset` | `seed` |
 | `observe` | `observe` | none |
 | `step` | `step` | `actions`, optional `ticks`, optional `trace` |
-| `run_until` | `run_until` | `condition`, optional `policy`, optional `options`, optional `timeoutMs`, optional `trace` |
+| `run_until` | `run_until` | `condition`, optional `policy`, optional `options`, optional `timeoutMs`, optional `maxTicks`, optional `trace` |
 | `list_scenarios` | `scenarios` | none |
 | `save_replay` | `replay` | `name` (writes `<replays-dir>/<name>.json`) |
 | `load_replay` | `replay_verify` | `name` (reads `<replays-dir>/<name>.json`) |
@@ -243,6 +254,58 @@ comparison  := metric operator value
   numeric metric or a non-string value for a text metric, sets an error and `run_until` fails with
   `Condition evaluation failed: ...` instead of treating it as false.
 
+## Choices and drafts
+
+Modal choices such as level-up augment or item drafts use two additive, optional fields on top of
+the adapter-owned action/observation JSON:
+
+- **Observations expose pending options as a top-level `choices` array.** When no choice is pending,
+  omit `choices` or return `[]`. Each entry is an object with a unique `id` (non-empty string, or
+  non-negative integer) and optional string `label` and `description`; adapters may add their own
+  fields (for example weights or rarities) as long as the observation JSON stays canonical. Example:
+
+  ```json
+  {
+    "schemaVersion": 2,
+    "tick": 43,
+    "seed": 24301,
+    "state": "Draft",
+    "timeSeconds": 0.716667,
+    "player": { "x": -0.212596, "z": 2.551158 },
+    "enemy": { "x": 0.25, "z": 3, "health": 30 },
+    "kills": 1,
+    "choices": [
+      { "id": "power", "label": "Power" },
+      { "id": "rapid", "label": "Rapid" }
+    ]
+  }
+  ```
+
+  The harness validates `choices` (array of objects with unique ids and string `label`/`description`
+  when present) and exposes the parsed list to policies as `observation["choices"]` next to `json`,
+  `numbers`, `texts` and optional `view`. The observation JSON itself carries the choices, so they
+  appear in `observe`/`step`/`run_until` results, in `trace: true` observations and in replay
+  traces byte-for-byte. Adapters that add or change observation fields should bump their manifest
+  `observationSchemaVersion` (the fixture does).
+
+- **An action selects one by zero-based index or id with a top-level `choice` field.** The value is
+  a non-negative integer index into the pending `choices` array or a non-empty string matching an
+  option `id`. Adapters declare `choice` in their `actionSchema`, normalize it (canonicalizing an
+  index to the option id and keeping the canonical form idempotent), and consume it in
+  `apply_action`; the fixture validates and canonicalizes it. While an action carries a non-null
+  `choice`, the harness validates it at apply time against the current pending choices: an unknown
+  id, out-of-range index or a `choice` sent with no pending choice fails the step with a clear error
+  and leaves the run at its current tick. An action without `choice` is passed to the adapter
+  unchanged, so adapters can decide whether waiting is allowed; the fixture keeps the draft pending
+  (simulation frozen) until an option is selected.
+
+For `run_until`, a non-empty `choices` array marks the run as actionable even when
+`is_run_running()` is false, so policies can answer the choice and continue past drafts. Provide
+draft handling in the policy (for example the fixture's `draftChoice` option); an `idle` policy that
+never selects leaves the draft pending until the run limit. Because choices live inside the
+adapter-owned observation/action JSON, the replay envelope is unchanged: replays already store
+normalized actions (including `choice`) and canonical observation JSON (including `choices`).
+
 ## Replay format
 
 `schemaVersion` 2 is the current envelope; it adds a `metadata` object so replays are
@@ -254,7 +317,7 @@ self-describing:
   "metadata": {
     "adapter": "fixture",
     "protocolVersion": 1,
-    "observationSchemaVersion": 1,
+    "observationSchemaVersion": 2,
     "manifestHash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
     "godotVersion": "4.8.stable.official"
   },
@@ -265,9 +328,9 @@ self-describing:
     {"moveX":0,"moveZ":1,"attack":true,"pause":false}
   ],
   "observations": [
-    {"schemaVersion":1,"tick":0,"seed":24301,"state":"Running","timeSeconds":0,"player":{"x":0,"z":0},"enemy":{"x":-0.25,"z":3,"health":30},"kills":0},
-    {"schemaVersion":1,"tick":1,"seed":24301,"state":"Running","timeSeconds":0.016667,"player":{"x":0,"z":0.08},"enemy":{"x":-0.25,"z":3,"health":30},"kills":0},
-    {"schemaVersion":1,"tick":2,"seed":24301,"state":"Running","timeSeconds":0.033333,"player":{"x":0,"z":0.16},"enemy":{"x":-0.25,"z":3,"health":30},"kills":0}
+    {"schemaVersion":2,"tick":0,"seed":24301,"state":"Running","timeSeconds":0,"player":{"x":0,"z":0},"enemy":{"x":-0.25,"z":3,"health":30},"kills":0},
+    {"schemaVersion":2,"tick":1,"seed":24301,"state":"Running","timeSeconds":0.016667,"player":{"x":0,"z":0.08},"enemy":{"x":-0.25,"z":3,"health":30},"kills":0},
+    {"schemaVersion":2,"tick":2,"seed":24301,"state":"Running","timeSeconds":0.033333,"player":{"x":0,"z":0.16},"enemy":{"x":-0.25,"z":3,"health":30},"kills":0}
   ]
 }
 ```
@@ -280,8 +343,8 @@ Envelope fields:
 | `metadata` | object | Required for `schemaVersion` 2; rejected for `schemaVersion` 1 |
 | `seed` | non-negative integer | Run seed |
 | `ticks` | integer | Must equal `inputs.length`; at most 7200 |
-| `inputs` | array of objects | One normalized action JSON object per tick |
-| `observations` | array of objects | Canonical observation objects for tick 0 and every completed tick; `observations.length == inputs.length + 1` |
+| `inputs` | array of objects | One normalized action JSON object per tick; may include a `choice` selecting a pending option |
+| `observations` | array of objects | Canonical observation objects for tick 0 and every completed tick; `observations.length == inputs.length + 1`; may include pending `choices` |
 
 `metadata` fields (`schemaVersion` 2):
 
@@ -371,15 +434,21 @@ node mcp-server/bin/godot-agent-play.js replay-diff a.json b.json --project . --
 | `protocolVersion` | `1` |
 | Replay `schemaVersion` | `2` (accepts `1`) |
 | Max step ticks per call | `1200` |
-| `run_until` timeout | `100..60000` ms, default `10000` ms |
+| `run_until` timeout | `100..60000` ms, default `10000` ms when `maxTicks` is omitted |
+| `run_until` maxTicks | `1..7200` |
 | Max replay ticks | `7200` |
 | Bridge readiness timeout (MCP server) | `45000` ms |
 | Condition nesting depth | `32` |
 | `replay-diff` detail lines per section | `40` (input ticks detailed: `10`) |
 | `verify-replay --repeat` | `1..1000` (default `1`) | |
 
-`run_until` also caps ticks at `ceil(timeoutMs / 1000 * physicsTicksPerSecond) + 2` so wall-clock
-stalls cannot make a run unbounded.
+`run_until` with `timeoutMs` also caps ticks at
+`ceil(timeoutMs / 1000 * physicsTicksPerSecond) + 2` so wall-clock stalls cannot make a run
+unbounded. `maxTicks` is the deterministic alternative: it counts simulation ticks (`ticksRun`) and
+is independent of wall-clock load; pass it instead of `timeoutMs` (or alongside it) to bound long
+scenarios reproducibly. When `maxTicks` is used without `timeoutMs`, the MCP server scales its
+bridge request timeout from the tick budget; scenarios can declare `maxTicks` in place of
+`timeoutMs`.
 
 ## Versioning
 
@@ -395,7 +464,10 @@ Two independent version axes are in use:
     changes to the line protocol, manifest fields, condition grammar or replay envelope semantics.
     It stays `1` for `schemaVersion` 2 replay envelopes: the metadata addition is additive and both
     the bridge and MCP server accept v1 and v2 replay files. Additive fields and commands (the
-    optional ready `warnings` array and the `audit` command) stay compatible within version `1`.
+    optional ready `warnings` array, the `audit` command, the optional observation `choices` /
+    action `choice` choice protocol and the optional `run_until` `maxTicks` tick budget) stay
+    compatible within version `1`; adapters that do not use choices and callers that omit `maxTicks`
+    behave exactly as before.
   - **`observationSchemaVersion`** belongs to the adapter: bump it whenever observation fields change
     and update scenario/condition expectations with it. `schemaVersion` 2 replays record it, so
     `replay_verify` rejects a replay recorded against a different observation schema before

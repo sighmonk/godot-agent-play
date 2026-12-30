@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { dirname, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { AgentPlayBridge } from "./bridge.js";
-import { MAX_REPLAY_TICKS, REPLAY_NAME_PATTERN } from "./protocol.js";
+import { MAX_REPLAY_TICKS, MAX_RUN_UNTIL_TICKS, REPLAY_NAME_PATTERN } from "./protocol.js";
 import { validateManifest } from "./server.js";
 
 const MANIFEST_TIMEOUT_MS = 30000;
@@ -46,8 +46,19 @@ function normalizeScenario(entry, index) {
   if (typeof entry.condition !== "string" || entry.condition.trim() === "") {
     throw new TestRunnerError(`Scenario '${id}' condition must be a non-empty string.`);
   }
-  if (!Number.isInteger(entry.timeoutMs) || entry.timeoutMs < 100 || entry.timeoutMs > 60000) {
+  const hasTimeoutMs = entry.timeoutMs !== undefined && entry.timeoutMs !== null;
+  const hasMaxTicks = entry.maxTicks !== undefined && entry.maxTicks !== null;
+  if (!hasTimeoutMs && !hasMaxTicks) {
     throw new TestRunnerError(`Scenario '${id}' timeoutMs must be between 100 and 60000.`);
+  }
+  if (hasTimeoutMs && (!Number.isInteger(entry.timeoutMs) || entry.timeoutMs < 100 || entry.timeoutMs > 60000)) {
+    throw new TestRunnerError(`Scenario '${id}' timeoutMs must be between 100 and 60000.`);
+  }
+  if (
+    hasMaxTicks &&
+    (!Number.isInteger(entry.maxTicks) || entry.maxTicks < 1 || entry.maxTicks > MAX_RUN_UNTIL_TICKS)
+  ) {
+    throw new TestRunnerError(`Scenario '${id}' maxTicks must be between 1 and ${MAX_RUN_UNTIL_TICKS}.`);
   }
   let options = null;
   if (entry.options !== undefined && entry.options !== null) {
@@ -62,7 +73,8 @@ function normalizeScenario(entry, index) {
     seed: entry.seed,
     policy: entry.policy,
     condition: entry.condition,
-    timeoutMs: entry.timeoutMs,
+    timeoutMs: hasTimeoutMs ? entry.timeoutMs : null,
+    maxTicks: hasMaxTicks ? entry.maxTicks : null,
     options,
   };
 }
@@ -263,15 +275,24 @@ async function runScenarioOnce(bridge, scenario) {
   const runParams = {
     condition: scenario.condition,
     policy: scenario.policy,
-    timeoutMs: scenario.timeoutMs,
   };
+  if (scenario.timeoutMs !== null && scenario.timeoutMs !== undefined) {
+    runParams.timeoutMs = scenario.timeoutMs;
+  }
+  if (scenario.maxTicks !== null && scenario.maxTicks !== undefined) {
+    runParams.maxTicks = scenario.maxTicks;
+  }
   if (scenario.options !== null) {
     runParams.options = scenario.options;
   }
+  const timeoutBudgetMs = Math.max(
+    scenario.timeoutMs ?? 0,
+    scenario.maxTicks ? Math.ceil((scenario.maxTicks / 60) * 1000) : 0,
+  );
   const runResponse = await bridge.request(
     "run_until",
     runParams,
-    scenario.timeoutMs + RUN_UNTIL_TIMEOUT_MARGIN_MS,
+    timeoutBudgetMs + RUN_UNTIL_TIMEOUT_MARGIN_MS,
   );
   const outcome =
     typeof runResponse.outcome === "string" && runResponse.outcome !== ""
@@ -303,6 +324,12 @@ function describeUnreached(scenario, run) {
     return (
       `Condition not reached within ${scenario.timeoutMs} ms ` +
       `(outcome timeout, ${run.ticks} ticks): ${scenario.condition}`
+    );
+  }
+  if (run.outcome === "maxTicks") {
+    return (
+      `Condition not reached within ${scenario.maxTicks} ticks ` +
+      `(outcome maxTicks, ${run.ticks} ticks): ${scenario.condition}`
     );
   }
   return (

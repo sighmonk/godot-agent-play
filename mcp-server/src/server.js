@@ -5,6 +5,7 @@ import {
   DEFAULT_MCP_PROTOCOL_VERSION,
   DEFAULT_RUN_UNTIL_TIMEOUT_MS,
   MAX_REPLAY_TICKS,
+  MAX_RUN_UNTIL_TICKS,
   MAX_RUN_UNTIL_TIMEOUT_MS,
   MAX_SAFE_SEED,
   MAX_STEP_TICKS,
@@ -144,12 +145,28 @@ export function validateManifest(manifest) {
     if (!isNonEmptyString(scenario.condition)) {
       throw new Error(`Agent play manifest scenario '${scenario.id}' has no condition.`);
     }
+    const hasTimeoutMs = scenario.timeoutMs !== undefined && scenario.timeoutMs !== null;
+    const hasMaxTicks = scenario.maxTicks !== undefined && scenario.maxTicks !== null;
+    if (!hasTimeoutMs && !hasMaxTicks) {
+      throw new Error(`Agent play manifest scenario '${scenario.id}' timeoutMs must be between 100 and 60000.`);
+    }
     if (
-      !Number.isInteger(scenario.timeoutMs) ||
-      scenario.timeoutMs < 100 ||
-      scenario.timeoutMs > 60000
+      hasTimeoutMs &&
+      (!Number.isInteger(scenario.timeoutMs) ||
+        scenario.timeoutMs < 100 ||
+        scenario.timeoutMs > 60000)
     ) {
       throw new Error(`Agent play manifest scenario '${scenario.id}' timeoutMs must be between 100 and 60000.`);
+    }
+    if (
+      hasMaxTicks &&
+      (!Number.isInteger(scenario.maxTicks) ||
+        scenario.maxTicks < 1 ||
+        scenario.maxTicks > MAX_RUN_UNTIL_TICKS)
+    ) {
+      throw new Error(
+        `Agent play manifest scenario '${scenario.id}' maxTicks must be between 1 and ${MAX_RUN_UNTIL_TICKS}.`,
+      );
     }
     if (
       scenario.options !== undefined &&
@@ -187,6 +204,11 @@ function describeMetrics(manifest) {
     .join("; ");
 }
 
+const CHOICES_HINT =
+  "Observation JSON may include a non-empty 'choices' array of pending options " +
+  "({id, label?, description?}); select one with a top-level 'choice' action field " +
+  "(zero-based index or option id) to continue past modal choices such as level-up drafts.";
+
 export function buildTools(manifest) {
   const actionSchema = manifest.actionSchema;
   const actionFields = describeActionFields(actionSchema);
@@ -203,7 +225,19 @@ export function buildTools(manifest) {
       type: "integer",
       minimum: MIN_RUN_UNTIL_TIMEOUT_MS,
       maximum: MAX_RUN_UNTIL_TIMEOUT_MS,
-      description: `Real-time timeout in milliseconds (default ${DEFAULT_RUN_UNTIL_TIMEOUT_MS}).`,
+      description:
+        `Wall-clock timeout in milliseconds (${MIN_RUN_UNTIL_TIMEOUT_MS}..${MAX_RUN_UNTIL_TIMEOUT_MS}; ` +
+        `default ${DEFAULT_RUN_UNTIL_TIMEOUT_MS} when maxTicks is omitted). ` +
+        "When maxTicks is set and timeoutMs is omitted, only the tick budget applies.",
+    },
+    maxTicks: {
+      type: "integer",
+      minimum: 1,
+      maximum: MAX_RUN_UNTIL_TICKS,
+      description:
+        `Tick budget (1..${MAX_RUN_UNTIL_TICKS}): stop with outcome 'maxTicks' after this many ` +
+        "simulation ticks. Use instead of timeoutMs for wall-clock-independent runs, or alongside " +
+        "it (whichever limit is reached first).",
     },
     trace: {
       type: "boolean",
@@ -250,7 +284,7 @@ export function buildTools(manifest) {
       description:
         "Return the latest observation of the active run without advancing the simulation. " +
         `Observation fields are adapter-defined (observation schema version ${manifest.observationSchemaVersion}); ` +
-        `condition metrics: ${metricsText}.`,
+        `${CHOICES_HINT} Condition metrics: ${metricsText}.`,
       inputSchema: { type: "object", additionalProperties: false, properties: {} },
     },
     {
@@ -259,7 +293,8 @@ export function buildTools(manifest) {
         "Advance the active run by fixed ticks with explicit actions. Pass one action object and optional " +
         "ticks (1..1200, default 1) to repeat it, or an actions array with one action per tick (a one-entry " +
         "array may be repeated with ticks). Set trace=true to also return the per-tick observations." +
-        actionFields,
+        actionFields +
+        ` ${CHOICES_HINT}`,
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -281,9 +316,12 @@ export function buildTools(manifest) {
       name: "run_until",
       description:
         "Drive the active run with a deterministic adapter policy until a condition holds, the run halts " +
-        `(the adapter stops running), or timeoutMs elapses. ${policiesText} Conditions are boolean ` +
-        "expressions over adapter metrics using comparison operators with and/or and parentheses. " +
-        `Metrics: ${metricsText}.`,
+        "(the adapter stops running and no choice is pending), maxTicks is reached, or timeoutMs elapses. " +
+        `Outcomes are 'condition', 'halted', 'maxTicks' and 'timeout'; the result reports ticksRun and ` +
+        `elapsedMs. ${CHOICES_HINT} Policies receive the observation with parsed 'choices'; run_until keeps ` +
+        `stepping while choices are pending so the policy can answer with a choice action. ${policiesText} ` +
+        "Conditions are boolean expressions over adapter metrics using comparison operators with and/or " +
+        `and parentheses. Metrics: ${metricsText}.`,
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -295,7 +333,7 @@ export function buildTools(manifest) {
       name: "list_scenarios",
       description:
         "List predefined deterministic scenarios declared by the adapter (id, description, seed, policy, " +
-        "condition, timeoutMs, optional options) that can be run with reset + run_until.",
+        "condition, timeoutMs and/or maxTicks, optional options) that can be run with reset + run_until.",
       inputSchema: { type: "object", additionalProperties: false, properties: {} },
     },
     {
@@ -347,7 +385,7 @@ const TOOL_ARGUMENTS = {
   reset: ["seed"],
   observe: [],
   step: ["actions", "ticks", "trace"],
-  run_until: ["condition", "policy", "options", "timeoutMs", "trace"],
+  run_until: ["condition", "policy", "options", "timeoutMs", "maxTicks", "trace"],
   list_scenarios: [],
   save_replay: ["name"],
   load_replay: ["name"],
@@ -484,20 +522,39 @@ export function createAgentPlayServer(options) {
         }
         params.options = args.options;
       }
-      const timeoutMs =
-        args.timeoutMs === undefined
-          ? DEFAULT_RUN_UNTIL_TIMEOUT_MS
-          : requireInteger(
-              args.timeoutMs,
-              "timeoutMs",
-              MIN_RUN_UNTIL_TIMEOUT_MS,
-              MAX_RUN_UNTIL_TIMEOUT_MS,
-            );
-      params.timeoutMs = timeoutMs;
+      const hasMaxTicks = args.maxTicks !== undefined;
+      const hasTimeoutMs = args.timeoutMs !== undefined;
+      let timeoutMs;
+      if (hasTimeoutMs) {
+        timeoutMs = requireInteger(
+          args.timeoutMs,
+          "timeoutMs",
+          MIN_RUN_UNTIL_TIMEOUT_MS,
+          MAX_RUN_UNTIL_TIMEOUT_MS,
+        );
+      } else if (!hasMaxTicks) {
+        timeoutMs = DEFAULT_RUN_UNTIL_TIMEOUT_MS;
+      }
+      let maxTicks;
+      if (hasMaxTicks) {
+        maxTicks = requireInteger(args.maxTicks, "maxTicks", 1, MAX_RUN_UNTIL_TICKS);
+      }
+      if (timeoutMs !== undefined) {
+        params.timeoutMs = timeoutMs;
+      }
+      if (maxTicks !== undefined) {
+        params.maxTicks = maxTicks;
+      }
       if (args.trace !== undefined) {
         params.trace = requireBoolean(args.trace, "trace");
       }
-      const response = await bridge.request("run_until", params, timeoutMs + 20000);
+      const wallBudgetMs = timeoutMs ?? 0;
+      const tickBudgetMs = maxTicks !== undefined ? Math.ceil((maxTicks / 60) * 1000) : 0;
+      const response = await bridge.request(
+        "run_until",
+        params,
+        Math.max(wallBudgetMs, tickBudgetMs) + 20000,
+      );
       return {
         reached: response.reached,
         outcome: response.outcome,
@@ -621,9 +678,11 @@ export function createAgentPlayServer(options) {
           instructions:
             "Headless deterministic agent play for a Godot game over MCP. Call initialize, then " +
             "tools/list for adapter-defined actions, metrics, policies and scenarios. Use reset(seed) to " +
-            "start a run, step(actions) or run_until(condition) to advance it, observe to read the latest " +
-            "state, list_scenarios to discover deterministic checks, and save_replay/load_replay for " +
-            "byte-for-byte deterministic replay verification.",
+            "start a run, step(actions) or run_until(condition, maxTicks?, timeoutMs?) to advance it, " +
+            "observe to read the latest state, list_scenarios to discover deterministic checks, and " +
+            "save_replay/load_replay for byte-for-byte deterministic replay verification. Observations " +
+            "may expose pending modal choices in a choices array; answer them with a top-level choice " +
+            "field (zero-based index or option id) in the action.",
         };
       }
       case "ping":
