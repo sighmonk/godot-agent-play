@@ -16,6 +16,11 @@ on:
         required: false
         type: boolean
         default: false
+      skip_release:
+        description: "Verify, package and publish npm only; skip creating the tag and GitHub Release (use when the release already exists)"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: release-${{ github.ref_name }}
@@ -184,7 +189,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [verify, package]
-    if: ${{ github.event_name == 'push' || inputs.dry_run != true }}
+    if: ${{ (github.event_name == 'push' || inputs.dry_run != true) && inputs.skip_release != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -256,8 +261,8 @@ jobs:
 
   publish-npm:
     name: Publish npm package
-    needs: publish
-    if: ${{ needs.publish.result == 'success' }}
+    needs: [package, publish]
+    if: ${{ always() && needs.package.result == 'success' && (needs.publish.result == 'success' || (inputs.skip_release == true && inputs.dry_run != true)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -291,4 +296,5 @@ jobs:
           if [[ "$version" == *-* ]]; then
             publish_args+=(--tag next)
           fi
-          npm publish "$tarball" "${publish_args[@]}"
+          # Prefix ./ so npm treats the path as a tarball, not a github:user/repo shorthand.
+          npm publish "./$tarball" "${publish_args[@]}"
