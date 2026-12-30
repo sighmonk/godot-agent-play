@@ -178,9 +178,9 @@ to bump, and C# files must not be added or edited for a release.
 - [ ] Run the verification commands and the release checks:
 
 ```powershell
-node mcp-server/scripts/release.mjs check --tag v0.1.0
-node mcp-server/scripts/release.mjs smoke --tag v0.1.0
-node mcp-server/scripts/release.mjs asset-store-smoke --tag v0.1.0
+node mcp-server/scripts/release.mjs check --tag v0.1.1
+node mcp-server/scripts/release.mjs smoke --tag v0.1.1
+node mcp-server/scripts/release.mjs asset-store-smoke --tag v0.1.1
 ```
 
 ### Release artifacts
@@ -264,7 +264,7 @@ provenance attestation is shown on the npm package page and can be checked with
 
 ### Pinned install and update
 
-Pin one release version (`X.Y.Z`, for example `0.1.0`) in every command and client config. With
+Pin one release version (`X.Y.Z`, for example `0.1.1`) in every command and client config. With
 npm, run the package without a global install:
 
 ```powershell

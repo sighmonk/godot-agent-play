@@ -1,5 +1,5 @@
 export const SERVER_NAME = "godot-agent-play";
-export const SERVER_VERSION = "0.1.0";
+export const SERVER_VERSION = "0.1.1";
 export const PROTOCOL_VERSION = 1;
 export const REPLAY_SCHEMA_VERSION = 2;
 export const OLDEST_REPLAY_SCHEMA_VERSION = 1;

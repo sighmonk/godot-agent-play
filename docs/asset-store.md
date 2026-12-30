@@ -95,10 +95,10 @@ real capture on the dark green brand field as a rounded card with a hairline bor
 
 | Store field | Value |
 | --- | --- |
-| Version name | `0.1.0` (match `package.json` and the GitHub tag without the `v`) |
+| Version name | `0.1.1` (match `package.json` and the GitHub tag without the `v`) |
 | Minimum Godot version | `4.3` |
 | Maximum Godot version | leave empty (tested through 4.8; the bridge rejects engines older than 4.3) |
-| Asset file | `godot-agent-play-v0.1.0-asset-store.zip` from the [GitHub Release](https://github.com/sighmonk/godot-agent-play/releases/tag/v0.1.0) |
+| Asset file | `godot-agent-play-v0.1.1-asset-store.zip` from the [GitHub Release](https://github.com/sighmonk/godot-agent-play/releases/tag/v0.1.1) |
 | Additional information | `Addon-only GDScript runtime (addons/agent_play). The companion Node 22+ MCP server and CLI are in the GitHub Release. protocolVersion 1, replay schemaVersion 2. No EditorPlugin/plugin.cfg.` |
 
 Changelog for the version field: paste the matching `## [X.Y.Z]` section from
@@ -116,8 +116,8 @@ Pricing is **Free**; donations and reviews are optional.
    `MIT`, the source link and the tags.
 4. **Media:** upload `docs/media/asset-store-thumbnail.png` as the thumbnail and the screenshots
    listed above (featured image optional).
-5. **Versions:** add version `0.1.0`, paste the changelog, set minimum Godot `4.3`, leave maximum
-   empty, upload `godot-agent-play-v0.1.0-asset-store.zip` and fill in the additional information.
+5. **Versions:** add version `0.1.1`, paste the changelog, set minimum Godot `4.3`, leave maximum
+   empty, upload `godot-agent-play-v0.1.1-asset-store.zip` and fill in the additional information.
 6. **Pricing:** keep the asset free (optionally add a donation link and keep reviews enabled).
 7. **Overview:** press **Submit** and wait for review (manual, may take a few days). If it is
    rejected, address the reason and resubmit.
@@ -141,14 +141,14 @@ Pricing is **Free**; donations and reviews are optional.
 ## Building and validating the archive
 
 ```powershell
-# Build dist/godot-agent-play-v0.1.0-asset-store.zip (reproducible, Node only)
-node mcp-server/scripts/release.mjs asset-store --tag v0.1.0 --out dist
+# Build dist/godot-agent-play-v0.1.1-asset-store.zip (reproducible, Node only)
+node mcp-server/scripts/release.mjs asset-store --tag v0.1.1 --out dist
 
 # Validate an existing archive layout and LICENSE against the repository
-node mcp-server/scripts/release.mjs asset-store --tag v0.1.0 --artifact dist/godot-agent-play-v0.1.0-asset-store.zip
+node mcp-server/scripts/release.mjs asset-store --tag v0.1.1 --artifact dist/godot-agent-play-v0.1.1-asset-store.zip
 
 # Extract into a clean temporary Godot project and run the fixture first-kill scenario (needs Godot 4.3+)
-node mcp-server/scripts/release.mjs asset-store-smoke --tag v0.1.0
+node mcp-server/scripts/release.mjs asset-store-smoke --tag v0.1.1
 ```
 
 `asset-store-smoke` accepts `--godot <path>` (otherwise `GODOT_BIN`, `GODOT_PATH`, `GODOT`, the

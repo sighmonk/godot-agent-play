@@ -24,7 +24,7 @@ non-interactive shell does not wait for a package-install prompt):
 }
 ```
 
-Replace `X.Y.Z` with the release version (for example `0.1.0`). Installing globally with
+Replace `X.Y.Z` with the release version (for example `0.1.1`). Installing globally with
 `npm install -g godot-agent-play@X.Y.Z` and using `"command": "godot-agent-play"` also works when
 `npx` is not available in the client's environment. To update, change the pinned version in the
 client config and, if you installed the addon, run

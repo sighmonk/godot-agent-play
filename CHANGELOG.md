@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 [versioning policy](docs/protocol.md#versioning) and the
 [release process](docs/development.md#releases-and-versioning).
 
-## [Unreleased]
+## [0.1.1] - 2026-12-30
 
 ### Added
 
@@ -30,6 +30,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   setup documented.
 - npm install and update docs: `npx -y godot-agent-play@X.Y.Z`, `npm install -g` and
   `update-addon` from the pinned npm version, alongside the release archive flow.
+- C#/.NET integration guide: `docs/adapting.md` documents the GDScript-adapter/C#-host facade
+  pattern with a minimal `GameHost.cs`/`GameAdapter.gd` example and the interop, canonical JSON and
+  fixed-tick pitfalls.
 
 ## [0.1.0] - 2026-12-28
 
