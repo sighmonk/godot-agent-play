@@ -8,7 +8,8 @@ policies.
 ## Supported Godot versions
 
 The runtime is GDScript and requires Godot 4.3 or newer, with standard Godot or Godot .NET builds
-on Windows, Linux and macOS. No .NET SDK or C# project is required.
+on Windows, Linux and macOS. No .NET SDK or C# project is required for GDScript adapters; .NET/C#
+projects can keep game rules in C# behind a GDScript adapter (see [C#/.NET games](#csharpnet-games)).
 
 | Godot | Status | Notes |
 | --- | --- | --- |
@@ -655,6 +656,360 @@ The reference fixture is the smallest complete adapter. A real game follows the 
    scenario, `save_replay` + `load_replay` (`matches: true`, `firstDifference: null`) and repeated
    runs with identical traces; `godot-agent-play test` covers all manifest scenarios and golden
    replays in one command.
+
+## C#/.NET games
+
+The runtime and adapter contract are GDScript, but a Godot 4 .NET project can keep its game rules
+in C# behind a small GDScript adapter that delegates to a C# host node. The bridge, harness,
+conditions, policies and replay format stay unchanged; the adapter is the same eleven-method
+facade, with a GDScript shim forwarding to C#.
+
+- **GDScript adapter -> C# host facade.** `GameAdapter.gd` is the adapter passed to `--adapter` (or
+  attached to a bridge scene). In `_ready()` it instantiates `GameHost.cs` with
+  `load("res://AgentPlay/GameHost.cs").new()` and adds it as a child; every adapter method calls the
+  C# method by its PascalCase name (`_host.GetManifest()`, `_host.Observe(tick)`, ...). The C# class
+  name must match its file name and derive from `Node` (or another `GodotObject`).
+- **Interop signatures.** Only Variant-compatible values cross the boundary:
+  `Godot.Collections.Dictionary`, `Godot.Collections.Array`, `string`, `bool`, `int`/`long`,
+  `float`/`double` and `GodotObject` subclasses. Do not use `System.Collections.Generic.Dictionary`
+  or custom C# classes in methods called from GDScript; return `Godot.Collections.Dictionary` for
+  result dictionaries and strings for JSON. `options_json` arrives as a JSON string or `null`, so
+  coalesce it to a string (`""` when empty) before passing it to C#.
+- **Policies need a GDScript `decide`.** The harness checks `policy.has_method("decide")` and calls
+  `policy.decide(observation)`. A C# `Decide(...)` method is exposed under its C# name, not as
+  GDScript `decide`, so keep a small GDScript `HostPolicy extends RefCounted` wrapper (below) that
+  calls `_host.Decide(policy, observation)`; validate policy names and options in C# `CreatePolicy`.
+- **Pause and choice stepping.** The adapter and host must be `PROCESS_MODE_PAUSABLE` so the harness
+  can freeze the tree between steps. `IsRunRunning()` is the pause gate: return `false` when the run
+  is over and `run_until` stops with `outcome: "halted"`. For modal choices, put a top-level
+  `choices` array in the observation JSON while a choice is pending and return `false` from
+  `IsRunRunning()`: `run_until` keeps stepping while `choices` is present, `ApplyAction` consumes
+  the selected `choice`, and `ReleaseInputs()` must not clear the pending choice because it is game
+  state, not an input. Edge-triggered inputs such as pause use a previous-action flag cleared by
+  `ReleaseInputs()`.
+- **Canonical JSON and replay re-encoding.** `Observe` returns the exact observation string in
+  `"json"`. `replay_verify` parses each stored observation and re-encodes it with
+  `agent_play_json.gd` before comparing bytes, so the C# string must already match that canonical
+  form: fixed key order, whole numbers without `.0` (`1`, not `1.0`), `-0` as `0`, half-to-even
+  rounding to six decimals with trailing fractional zeros stripped, and only standard JSON escapes.
+  In `System.Text.Json`, set `Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping` (from
+  `System.Text.Encodings.Web`) on your `JsonSerializerOptions` for string fields: the default
+  encoder writes `+`, `<`, `>`, `&` and non-ASCII characters as `\uXXXX`, which Godot's canonical
+  encoder does not, so a run that repeats identically fails `replay_verify` with a
+  `firstDifference` at the first such observation. The example builds observation strings
+  directly; use the `Number` helper below for every non-integer number, keep observation numbers
+  below `1e9` (or integer) and avoid non-printable characters in strings, where
+  `agent_play_json.gd` and `System.Text.Json` can still differ.
+- **Fixed ticks and ramps.** Put gameplay rules in `_PhysicsProcess` at the fixed 60 Hz tick, as in
+  the example. A time-based ramp or interpolation in `_Process` uses wall-clock frame delta and is
+  not deterministic unless the process step is fixed: the determinism audit flags a C# host that
+  overrides `_Process` with `process_gameplay` when no fixed step is configured. Launch with
+  `--godot-arg=--fixed-fps --godot-arg=60` on the MCP server, `test` or `verify-replay` (which also
+  sets `AGENT_PLAY_FIXED_FPS`, satisfying the audit), or use `--fixed-fps=60` for direct runner
+  invocations (the `=` form is visible to the audit), matching `Engine.physics_ticks_per_second`.
+  Build the .NET assembly first (`dotnet build`, or open the project in the Godot editor once):
+  headless runs load the compiled assembly, and an unbuilt `GameHost.cs` cannot be instantiated.
+  The audit walks the adapter subtree (including the C# host) for process modes and `_process`,
+  but it cannot read C# source: keep seed/RNG and wall-clock rules deterministic in C# yourself.
+
+`AgentPlay/GameHost.cs` — the C# host node with a minimal ramp, manifest, observation,
+normalization, action application and policy:
+
+```csharp
+using System;
+using System.Globalization;
+using System.Text.Json;
+using Godot;
+
+public partial class GameHost : Node
+{
+    private bool _active;
+    private long _seed;
+    private int _simTicks;
+    private double _direction;
+    private double _position;
+
+    public override void _Ready() => ProcessMode = ProcessModeEnum.Pausable;
+
+    public override void _PhysicsProcess(double delta)
+    {
+        if (!_active)
+        {
+            return;
+        }
+        _simTicks++;
+        _position += _direction * 0.1;
+    }
+
+    public Godot.Collections.Dictionary GetManifest() => new()
+    {
+        ["protocolVersion"] = 1,
+        ["name"] = "csharp-ramp",
+        ["description"] = "Minimal C# host behind a GDScript adapter.",
+        ["observationSchemaVersion"] = 1,
+        ["defaultPolicy"] = "drift",
+        ["actionSchema"] = new Godot.Collections.Dictionary
+        {
+            ["type"] = "object",
+            ["additionalProperties"] = false,
+            ["properties"] = new Godot.Collections.Dictionary
+            {
+                ["dir"] = new Godot.Collections.Dictionary
+                {
+                    ["type"] = "number",
+                    ["minimum"] = -1,
+                    ["maximum"] = 1,
+                },
+            },
+        },
+        ["observationSchema"] = new Godot.Collections.Dictionary
+        {
+            ["type"] = "object",
+            ["required"] = new Godot.Collections.Array
+            {
+                "schemaVersion", "tick", "seed", "time", "position",
+            },
+        },
+        ["metrics"] = new Godot.Collections.Array
+        {
+            Metric("time", "Simulated seconds elapsed."),
+            Metric("position", "Position along the ramp."),
+        },
+        ["policies"] = new Godot.Collections.Array
+        {
+            new Godot.Collections.Dictionary { ["name"] = "drift", ["description"] = "Hold dir=1." },
+        },
+        ["scenarios"] = new Godot.Collections.Array
+        {
+            new Godot.Collections.Dictionary
+            {
+                ["id"] = "ramp-5s",
+                ["description"] = "Drift for five simulated seconds.",
+                ["seed"] = 7,
+                ["policy"] = "drift",
+                ["condition"] = "time >= 5",
+                ["maxTicks"] = 300,
+            },
+        },
+    };
+
+    public bool IsRunActive() => _active;
+
+    public bool IsRunRunning() => _active;
+
+    public void StartRun(long seed)
+    {
+        _seed = seed;
+        _simTicks = 0;
+        _direction = 0.0;
+        _position = 0.0;
+        _active = true;
+    }
+
+    public void StopRun()
+    {
+        _active = false;
+        ReleaseInputs();
+    }
+
+    public void ReleaseInputs() => _direction = 0.0;
+
+    public Godot.Collections.Dictionary NormalizeAction(string actionJson)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(actionJson);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return Fail("Action must be a JSON object.");
+            }
+            double direction = 0.0;
+            foreach (var property in root.EnumerateObject())
+            {
+                if (property.Name != "dir")
+                {
+                    return Fail($"Unknown action field '{property.Name}'.");
+                }
+                if (
+                    property.Value.ValueKind != JsonValueKind.Number
+                    || !property.Value.TryGetDouble(out direction)
+                    || direction < -1.0
+                    || direction > 1.0
+                )
+                {
+                    return Fail("Action field 'dir' must be a number between -1 and 1.");
+                }
+            }
+            return new Godot.Collections.Dictionary
+            {
+                ["ok"] = true,
+                ["value"] = "{\"dir\":" + Number(direction) + "}",
+            };
+        }
+        catch (JsonException)
+        {
+            return Fail("Action is not valid JSON.");
+        }
+    }
+
+    public void ApplyAction(string normalizedActionJson)
+    {
+        if (!_active)
+        {
+            return;
+        }
+        using var document = JsonDocument.Parse(normalizedActionJson);
+        _direction = document.RootElement.GetProperty("dir").GetDouble();
+    }
+
+    public Godot.Collections.Dictionary Observe(int tick)
+    {
+        double time = _simTicks / 60.0;
+        string json =
+            "{\"schemaVersion\":1"
+            + ",\"tick\":" + tick.ToString(CultureInfo.InvariantCulture)
+            + ",\"seed\":" + _seed.ToString(CultureInfo.InvariantCulture)
+            + ",\"time\":" + Number(time)
+            + ",\"position\":" + Number(_position)
+            + "}";
+        return new Godot.Collections.Dictionary
+        {
+            ["json"] = json,
+            ["numbers"] = new Godot.Collections.Dictionary { ["time"] = time, ["position"] = _position },
+            ["texts"] = new Godot.Collections.Dictionary(),
+        };
+    }
+
+    public Godot.Collections.Dictionary CreatePolicy(string name, string optionsJson)
+    {
+        if (name != "drift")
+        {
+            return Fail($"Unknown policy '{name}'.");
+        }
+        return new Godot.Collections.Dictionary { ["ok"] = true, ["value"] = name };
+    }
+
+    public string Decide(string policy, Godot.Collections.Dictionary observation) => "{\"dir\":1}";
+
+    private static Godot.Collections.Dictionary Metric(string name, string description) => new()
+    {
+        ["name"] = name,
+        ["kind"] = "number",
+        ["description"] = description,
+    };
+
+    private static Godot.Collections.Dictionary Fail(string message) => new()
+    {
+        ["ok"] = false,
+        ["error"] = message,
+    };
+
+    private static string Number(double value)
+    {
+        if (double.IsNaN(value) || double.IsInfinity(value))
+        {
+            throw new ArgumentOutOfRangeException(nameof(value), "Observation numbers must be finite.");
+        }
+        if (value == 0.0)
+        {
+            return "0";
+        }
+        if (Math.Floor(value) == value && Math.Abs(value) <= 9007199254740992.0)
+        {
+            return ((long)value).ToString(CultureInfo.InvariantCulture);
+        }
+        if (Math.Abs(value) < 1_000_000_000.0)
+        {
+            long scaled = (long)Math.Round(value * 1_000_000.0, MidpointRounding.ToEven);
+            if (scaled == 0)
+            {
+                return "0";
+            }
+            string sign = scaled < 0 ? "-" : "";
+            long magnitude = Math.Abs(scaled);
+            long whole = magnitude / 1_000_000;
+            long fraction = magnitude % 1_000_000;
+            if (fraction == 0)
+            {
+                return sign + whole.ToString(CultureInfo.InvariantCulture);
+            }
+            string fractionText = fraction.ToString("D6", CultureInfo.InvariantCulture).TrimEnd('0');
+            return sign + whole.ToString(CultureInfo.InvariantCulture) + "." + fractionText;
+        }
+        return value.ToString("G14", CultureInfo.InvariantCulture);
+    }
+}
+```
+
+`AgentPlay/GameAdapter.gd` — the GDScript adapter the runtime talks to:
+
+```gdscript
+extends Node
+
+const HOST_SCRIPT := "res://AgentPlay/GameHost.cs"
+
+var _host: Node
+
+func _ready() -> void:
+    process_mode = Node.PROCESS_MODE_PAUSABLE
+    _host = load(HOST_SCRIPT).new()
+    _host.name = "Host"
+    add_child(_host)
+
+func get_manifest() -> Dictionary:
+    return _host.GetManifest()
+
+func is_run_active() -> bool:
+    return _host.IsRunActive()
+
+func is_run_running() -> bool:
+    return _host.IsRunRunning()
+
+func start_run(seed: int) -> void:
+    _host.StartRun(seed)
+
+func stop_run() -> void:
+    _host.StopRun()
+
+func release_inputs() -> void:
+    _host.ReleaseInputs()
+
+func normalize_action(action_json: String) -> Dictionary:
+    return _host.NormalizeAction(action_json)
+
+func apply_action(normalized_action_json: String) -> void:
+    _host.ApplyAction(normalized_action_json)
+
+func observe(tick: int) -> Dictionary:
+    return _host.Observe(tick)
+
+func create_policy(policy_name: String, options_json) -> Dictionary:
+    var options_text: String = "" if options_json == null else str(options_json)
+    var result: Dictionary = _host.CreatePolicy(policy_name, options_text)
+    if not bool(result.get("ok", false)):
+        return result
+    return {"ok": true, "value": HostPolicy.new(_host, str(result.get("value", "")))}
+
+class HostPolicy extends RefCounted:
+    var _host: Node
+    var _policy: String
+
+    func _init(host: Node, policy: String) -> void:
+        _host = host
+        _policy = policy
+
+    func decide(observation: Dictionary) -> String:
+        return _host.Decide(_policy, observation)
+```
+
+Build the assembly and run the scenario through the bridge and replay verification (drop
+`--update-golden` on later runs to confirm the checked-in golden still matches byte-for-byte):
+
+```powershell
+dotnet build
+node mcp-server/bin/godot-agent-play.js test --project C:\path\to\your\game --adapter res://AgentPlay/GameAdapter.gd --golden C:\path\to\your\game\tests\golden --godot-arg=--fixed-fps --godot-arg=60 --update-golden
+```
 
 ## Checklist for a new adapter
 
